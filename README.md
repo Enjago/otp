@@ -3,7 +3,14 @@
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
 Izpisek se prebere **samo na telefonu**. Ni strežnika in ni analitike, po prvem obisku pa deluje tudi brez povezave.
 
-## Posodobitev z verzije 1
+## Novo v 2.1
+
+- **Načrt** (nov zavihek): mesečni limiti po kategorijah, ponavljajoči stroški (naročnine, trajniki, stroški vodenja računa) z mesečnim in letnim zneskom, letni/občasni stroški, razdeljeni na mesece, in pregled oznak.
+- **Prejemniki** (v zavihku Transakcije): kje porabiš največ; prejemnika lahko preimenuješ, z istim imenom pa več prejemnikov združiš.
+- **V transakciji:** delitev med več kategorij, razdelitev na več mesecev in oznake (npr. »dopust«).
+- **Razvrščanje s Claudom** (Nastavitve): kopiraj seznam nerazvrščenih prejemnikov, prilepi ga Claudu, njegov odgovor prilepi nazaj. Imena oseb, IBAN-i in reference se ne izvozijo.
+
+## Posodobitev
 
 V repozitoriju izberi **Add file → Upload files** in naloži **vse datoteke iz tega zipa**. Obstoječe se zamenjajo, nove se dodajo.
 Ko aplikacijo naslednjič odpreš z internetom, se sama posodobi in enkrat ponovno naloži.
@@ -45,6 +52,7 @@ Izvozi zamaskirano postavitev in jo pošlji Claudu, da posodobi razčlenjevalnik
 | `index.html`, `app.js`, `style.css` | aplikacija |
 | `parser.js` | razčlenjevalnik izpiska OTP banke |
 | `categorize.js` | kategorije in pravila |
+| `insights.js` | limiti, ponavljajoči stroški, prejemniki, delitve, izvoz za Claude |
 | `db.js` | shranjevanje v IndexedDB na telefonu |
 | `layout.js`, `pdfload.js` | branje PDF-ja |
 | `analiza.html`, `analiza.js` | orodje za analizo postavitve |

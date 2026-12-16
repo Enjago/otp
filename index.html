@@ -24,6 +24,7 @@
   <main id="main">
     <section id="view-pregled" class="view" aria-labelledby="title"></section>
     <section id="view-transakcije" class="view" hidden></section>
+    <section id="view-nacrt" class="view" hidden></section>
     <section id="view-uvoz" class="view" hidden></section>
     <section id="view-nastavitve" class="view" hidden></section>
     <noscript><p class="card">Aplikacija potrebuje JavaScript.</p></noscript>
@@ -37,6 +38,10 @@
     <button type="button" data-view="transakcije" class="tab">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>
       <span>Transakcije</span>
+    </button>
+    <button type="button" data-view="nacrt" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>
+      <span>Načrt</span>
     </button>
     <button type="button" data-view="uvoz" class="tab">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
@@ -52,5 +57,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <input id="pdfpick" class="visually-hidden" type="file" accept="application/pdf,.pdf" tabindex="-1">
   <input id="jsonpick" class="visually-hidden" type="file" accept="application/json,.json" tabindex="-1">
+  <input id="rulepick" class="visually-hidden" type="file" accept="application/json,.json,text/plain,.txt" tabindex="-1">
 </body>
 </html>
