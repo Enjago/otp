@@ -42,7 +42,6 @@ export function buildMonthIndex(txs) {
 export function monthStats(idx, ym, catMap) {
   const exp = new Map();
   const inc = new Map();
-  const invest = new Map();
   const uncTx = new Set();
   let spread = false;
   const add = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
@@ -54,13 +53,12 @@ export function monthStats(idx, ym, catMap) {
       if (c.t.month === ym) uncTx.add(c.t.id);
       if (c.amount < 0) add(exp, null, -c.amount);
       else add(inc, null, c.amount);
-    } else if (cat.type === 'investicija') add(invest, cat.id, -c.amount);
-    else if (cat.type === 'prihodek') add(inc, cat.id, c.amount);
+    } else if (cat.type === 'prihodek') add(inc, cat.id, c.amount);
     else add(exp, cat.id, -c.amount);
   }
   const sum = (m) => [...m.values()].reduce((a, b) => a + b, 0);
   const sorted = (m) => [...m.entries()].map(([id, v]) => ({ id, v })).sort((a, b) => b.v - a.v);
-  return { spend: sum(exp), income: sum(inc), investment: sum(invest), exp: sorted(exp), inc: sorted(inc), investments: sorted(invest), unc: uncTx.size, spreadUsed: spread };
+  return { spend: sum(exp), income: sum(inc), exp: sorted(exp), inc: sorted(inc), unc: uncTx.size, spreadUsed: spread };
 }
 
 // ---------- prejemniki ----------
@@ -81,7 +79,7 @@ export function merchants(txs, { aliases = {}, catMap = {}, scope = () => true }
   for (const t of txs) {
     if (!scope(t) || t.own) continue;
     const ps = parts(t);
-    if (ps.every((p) => ['prenos', 'investicija'].includes(catMap[p.cat]?.type))) continue;
+    if (ps.every((p) => catMap[p.cat]?.type === 'prenos')) continue;
     const k = groupKey(t, aliases);
     if (!g.has(k)) g.set(k, { gkey: k, name: displayName(t, aliases), keys: new Set(), count: 0, spend: 0, income: 0, last: null });
     const m = g.get(k);
@@ -229,9 +227,6 @@ export const PERIODS = [
   ['3', '3 mes.'],
   ['6', '6 mes.'],
   ['12', '12 mes.'],
-  ['24', '24 mes.'],
-  ['36', '36 mes.'],
-  ['60', '5 let'],
   ['letos', 'Letos'],
   ['lani', 'Lani'],
   ['vse', 'Vse'],
@@ -308,7 +303,6 @@ export function periodAnalysis(idx, range, catMap, dataMonths) {
     n,
     spend,
     income,
-    investment: withData.reduce((a, x) => a + x.investment, 0),
     net: income - spend,
     avgSpend: n ? Math.round(spend / n) : 0,
     avgIncome: n ? Math.round(income / n) : 0,
@@ -323,7 +317,7 @@ export function periodAnalysis(idx, range, catMap, dataMonths) {
 export function topTransactions(txs, range, catMap, limit = 10) {
   const inRange = new Set(range);
   return txs
-    .filter((t) => inRange.has(t.month) && t.amount < 0 && !t.own && !parts(t).every((p) => ['prenos', 'investicija'].includes(catMap[p.cat]?.type)))
+    .filter((t) => inRange.has(t.month) && t.amount < 0 && !t.own && !parts(t).every((p) => catMap[p.cat]?.type === 'prenos'))
     .sort((a, b) => a.amount - b.amount)
     .slice(0, limit);
 }

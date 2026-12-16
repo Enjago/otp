@@ -1,5 +1,5 @@
 // sw.js – shrani aplikacijo za delo brez povezave. Ob vsaki novi verziji povečaj CACHE.
-const CACHE = 'poraba-v2.6.0';
+const CACHE = 'poraba-v2.5.0';
 const FILES = [
   './',
   './index.html',
