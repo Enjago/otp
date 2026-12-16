@@ -3,6 +3,11 @@
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
 Izpisek se prebere **samo na telefonu**. Ni strežnika in ni analitike, po prvem obisku pa deluje tudi brez povezave.
 
+## Novo v 2.3
+
+- **Pregled → Obdobje in trendi:** zadnji 3/6/12 mesecev, letos, lani ali vse. Povprečna mesečna poraba, koliko ti ostane vsak mesec, samodejne ugotovitve (kaj raste, kaj pada, najdražji mesec), kategorije skozi čas z mini grafom in spremembo, največ porabe pri, največji posamezni stroški. Tapni kategorijo za podrobnosti po mesecih in seznam, kje je šel denar.
+- Za zanesljive trende uvozi starejše izpiske (Bank@Net ima arhiv).
+
 ## Novo v 2.2
 
 - Prenovljen izgled za iPhone: berljiva statusna vrstica, naslovi zaslonov, prosojen spodnji meni, ločila tisočic (1.234,56 €), urejene vrstice limitov in ponavljajočih stroškov, brez povečevanja zaslona pri vnosu.
@@ -56,7 +61,7 @@ Izvozi zamaskirano postavitev in jo pošlji Claudu, da posodobi razčlenjevalnik
 | `index.html`, `app.js`, `style.css` | aplikacija |
 | `parser.js` | razčlenjevalnik izpiska OTP banke |
 | `categorize.js` | kategorije in pravila |
-| `insights.js` | limiti, ponavljajoči stroški, prejemniki, delitve, izvoz za Claude |
+| `insights.js` | limiti, ponavljajoči stroški, prejemniki, delitve, trendi, izvoz za Claude |
 | `db.js` | shranjevanje v IndexedDB na telefonu |
 | `layout.js`, `pdfload.js` | branje PDF-ja |
 | `analiza.html`, `analiza.js` | orodje za analizo postavitve |

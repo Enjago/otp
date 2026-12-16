@@ -221,3 +221,167 @@ export function parseClaudeRules(text, cats) {
   }
   return { rules: ok, skipped };
 }
+
+// ---------- analiza obdobja (trendi) ----------
+export const PERIODS = [
+  ['3', '3 mes.'],
+  ['6', '6 mes.'],
+  ['12', '12 mes.'],
+  ['letos', 'Letos'],
+  ['lani', 'Lani'],
+  ['vse', 'Vse'],
+];
+
+// Meseci obdobja glede na zadnji mesec s podatki (izpiski zamujajo za koledarjem).
+export function periodRange(dataMonths, preset) {
+  if (!dataMonths.length) return [];
+  const first = dataMonths[0];
+  const last = dataMonths.at(-1);
+  let from = first;
+  let to = last;
+  if (/^\d+$/.test(preset)) from = addMonths(last, -(Number(preset) - 1));
+  else if (preset === 'letos') from = `${last.slice(0, 4)}-01`;
+  else if (preset === 'lani') {
+    const y = Number(last.slice(0, 4)) - 1;
+    from = `${y}-01`;
+    to = `${y}-12`;
+  }
+  if (from < first) from = first;
+  if (to > last) to = last;
+  const out = [];
+  for (let m = from; m <= to; m = addMonths(m, 1)) out.push(m);
+  return out;
+}
+
+const avgOf = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+
+// Sprememba: zadnji 3 meseci proti prejšnjim 3 (ali zadnji mesec proti povprečju prej, če je podatkov manj).
+export function changeOf(vals) {
+  const v = vals.filter((x) => x !== null && x !== undefined);
+  if (v.length < 2) return null;
+  let recent;
+  let prev;
+  let label;
+  if (v.length >= 6) {
+    recent = avgOf(v.slice(-3));
+    prev = avgOf(v.slice(-6, -3));
+    label = 'zadnji 3 meseci proti prejšnjim 3';
+  } else {
+    recent = v.at(-1);
+    prev = avgOf(v.slice(0, -1));
+    label = v.length === 2 ? 'zadnji mesec proti prejšnjemu' : 'zadnji mesec proti povprečju prej';
+  }
+  if (prev <= 0) return recent > 0 ? { pct: null, recent, prev, diff: recent - prev, label, isNew: true } : null;
+  return { pct: (recent - prev) / prev, recent, prev, diff: recent - prev, label };
+}
+
+export function periodAnalysis(idx, range, catMap, dataMonths) {
+  const has = new Set(dataMonths);
+  const months = range.map((m) => ({ m, has: has.has(m), ...monthStats(idx, m, catMap) }));
+  const withData = months.filter((x) => x.has);
+  const n = withData.length;
+  const spend = withData.reduce((a, x) => a + x.spend, 0);
+  const income = withData.reduce((a, x) => a + x.income, 0);
+  const build = (key) => {
+    const map = new Map();
+    months.forEach((x, i) => {
+      for (const e of x[key]) {
+        if (!map.has(e.id)) map.set(e.id, new Array(months.length).fill(0));
+        map.get(e.id)[i] += e.v;
+      }
+    });
+    return [...map.entries()].map(([id, arr]) => {
+      const series = arr.map((v, i) => (months[i].has ? v : null));
+      const total = arr.reduce((a, b) => a + b, 0);
+      let maxI = 0;
+      arr.forEach((v, i) => { if (v > arr[maxI]) maxI = i; });
+      return { id, total, avg: n ? Math.round(total / n) : 0, series, change: changeOf(series), maxMonth: months[maxI]?.m, maxValue: arr[maxI] };
+    }).sort((a, b) => b.total - a.total);
+  };
+  return {
+    months,
+    n,
+    spend,
+    income,
+    net: income - spend,
+    avgSpend: n ? Math.round(spend / n) : 0,
+    avgIncome: n ? Math.round(income / n) : 0,
+    avgNet: n ? Math.round((income - spend) / n) : 0,
+    rate: income > 0 ? (income - spend) / income : null,
+    categories: build('exp'),
+    incomes: build('inc'),
+  };
+}
+
+// Največji posamezni odlivi v obdobju (po datumu knjiženja, brez prenosov).
+export function topTransactions(txs, range, catMap, limit = 10) {
+  const inRange = new Set(range);
+  return txs
+    .filter((t) => inRange.has(t.month) && t.amount < 0 && !t.own && !parts(t).every((p) => catMap[p.cat]?.type === 'prenos'))
+    .sort((a, b) => a.amount - b.amount)
+    .slice(0, limit);
+}
+
+// Prejemniki znotraj ene kategorije (upošteva delitve).
+export function merchantsInCategory(txs, range, cat, aliases = {}) {
+  const inRange = new Set(range);
+  const g = new Map();
+  for (const t of txs) {
+    if (!inRange.has(t.month)) continue;
+    for (const p of parts(t)) {
+      if ((p.cat || null) !== cat) continue;
+      const k = groupKey(t, aliases);
+      if (!g.has(k)) g.set(k, { gkey: k, name: displayName(t, aliases), total: 0, count: 0 });
+      const m = g.get(k);
+      m.total -= p.amount;
+      m.count++;
+    }
+  }
+  return [...g.values()].filter((m) => m.total > 0).sort((a, b) => b.total - a.total);
+}
+
+// Samodejne ugotovitve za obdobje. names: id -> ime kategorije; fmt: oblikovanje zneska; monthName: ime meseca.
+export function periodInsights(pa, { names, fmt, monthName, topMerchant = null, recurringMonthly = 0, uncTx = 0 }) {
+  const out = [];
+  const pctTxt = (p) => `${Math.round(Math.abs(p) * 100)} %`;
+  if (!pa.n) return out;
+  const cats = pa.categories.filter((c) => c.id !== null);
+  if (cats.length && pa.spend > 0) {
+    const c = cats[0];
+    out.push({ icon: '★', tone: 'info', cat: c.id, text: `Največ porabiš v kategoriji »${names(c.id)}«: povprečno ${fmt(c.avg)} na mesec, to je ${pctTxt(c.total / pa.spend)} vse porabe.` });
+  }
+  // Samo redne kategorije (vsaj polovica mesecev), da enkratni stroški ne delajo lažnih trendov.
+  const regular = (c) => c.series.filter((v) => v > 0).length >= Math.max(2, Math.ceil(pa.n / 2));
+  const changes = cats
+    .filter((c) => pa.n >= 3 && regular(c) && c.change && c.change.pct !== null && Math.abs(c.change.diff) >= 2000 && Math.abs(c.change.pct) >= 0.2)
+    .sort((a, b) => b.change.diff - a.change.diff);
+  for (const c of changes.filter((x) => x.change.diff > 0).slice(0, 2)) {
+    out.push({ icon: '↑', tone: 'up', cat: c.id, text: `»${names(c.id)}« raste: ${fmt(Math.round(c.change.recent))} na mesec, prej ${fmt(Math.round(c.change.prev))} (+${pctTxt(c.change.pct)}, ${c.change.label}).` });
+  }
+  const down = changes.filter((x) => x.change.diff < 0).at(-1);
+  if (down) out.push({ icon: '↓', tone: 'down', cat: down.id, text: `»${names(down.id)}« pada: ${fmt(Math.round(down.change.recent))} na mesec, prej ${fmt(Math.round(down.change.prev))} (−${pctTxt(down.change.pct)}).` });
+  if (pa.n >= 2) {
+    const withData = pa.months.filter((x) => x.has);
+    const top = withData.reduce((a, b) => (b.spend > a.spend ? b : a));
+    const topCat = top.exp.find((e) => e.id !== null);
+    if (top.spend > pa.avgSpend * 1.15) {
+      out.push({ icon: '€', tone: 'info', month: top.m, text: `Najdražji mesec je bil ${monthName(top.m)} (${fmt(top.spend)}, ${pctTxt((top.spend - pa.avgSpend) / Math.max(1, pa.avgSpend))} nad povprečjem)${topCat ? `, največ v kategoriji »${names(topCat.id)}«` : ''}.` });
+    }
+  }
+  if (pa.income > 0) {
+    if (pa.avgNet >= 0) out.push({ icon: '✓', tone: 'down', text: `Povprečno ti na mesec ostane ${fmt(pa.avgNet)}, to je ${pctTxt(pa.rate)} prihodkov.` });
+    else out.push({ icon: '!', tone: 'up', text: `Povprečno porabiš ${fmt(-pa.avgNet)} na mesec več, kot dobiš.` });
+  }
+  if (recurringMonthly > 0 && pa.avgSpend > 0) {
+    out.push({ icon: '↻', tone: 'info', rec: true, text: `Ponavljajoči stroški so ${fmt(recurringMonthly)} na mesec, to je ${pctTxt(recurringMonthly / pa.avgSpend)} povprečne porabe.` });
+  }
+  if (topMerchant && topMerchant.spend > 0) {
+    out.push({ icon: '★', tone: 'info', gkey: topMerchant.gkey, name: topMerchant.name, text: `Največ si pustil pri ${topMerchant.name}: ${fmt(topMerchant.spend)} v ${topMerchant.count} ${topMerchant.count === 1 ? 'plačilu' : 'plačilih'}.` });
+  }
+  const unc = pa.categories.find((c) => c.id === null);
+  if (unc && pa.spend > 0 && unc.total / pa.spend > 0.1) {
+    out.push({ icon: '!', tone: 'warn', unc: true, text: `${pctTxt(unc.total / pa.spend)} porabe (${uncTx} transakcij) je nerazvrščene – razvrsti jih za natančnejše trende.` });
+  }
+  if (pa.n < 3) out.push({ icon: 'i', tone: 'info', tip: true, text: 'Za trende uvozi starejše izpiske: v Bank@Net so v arhivu tudi pretekli meseci. Več mesecev = bolj zanesljive ugotovitve.' });
+  return out;
+}

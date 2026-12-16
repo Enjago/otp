@@ -5,10 +5,11 @@ import { DEFAULT_CATEGORIES, DEFAULT_RULES, allRules, applyRules, nameKey } from
 import {
   buildMonthIndex, monthStats as calcMonth, merchants, detectRecurring, groupKey, displayName,
   parts, claudeExport, parseClaudeRules, addMonths,
+  PERIODS, periodRange, periodAnalysis, topTransactions, merchantsInCategory, periodInsights,
 } from './insights.js';
 import * as db from './db.js';
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const TITLES = { pregled: 'Pregled', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
 const BACKUP_DAYS = 30;
 const PROTECTED_CATS = new Set(['prenosi', 'banka']);
@@ -28,6 +29,8 @@ const S = {
   txMode: 'list',
   filter: { q: '', cat: undefined, all: false, gkey: null, tag: null },
   pending: null,
+  pMode: 'mesec',
+  period: '12',
   editLimits: false,
   showHidden: false,
   claudeAll: false,
@@ -241,12 +244,98 @@ function limitRow(c, spent) {
 }
 
 // ---------- PREGLED ----------
+// Stolpčni graf (ena barva, izbrani stolpec poudarjen). items: [{ key, label, v, has, sel, title }]
+function barChart({ items, avg = null, onTap = null, diverging = false, ariaLabel = '', showValue = true }) {
+  const W = 340;
+  const H = diverging ? 176 : 168;
+  const top = 22;
+  const bottom = H - 32;
+  const n = items.length;
+  const band = W / Math.max(n, 6);
+  const bw = Math.max(3, Math.min(28, band - (n > 18 ? 3 : 8)));
+  const maxAbs = Math.max(1, ...items.map((x) => Math.abs(x.v || 0)), avg ? Math.abs(avg) : 0);
+  const minV = diverging ? Math.min(0, ...items.map((x) => x.v || 0)) : 0;
+  const maxV = diverging ? Math.max(0, ...items.map((x) => x.v || 0)) : maxAbs;
+  const span = Math.max(1, maxV - minV);
+  const y = (v) => top + ((maxV - v) / span) * (bottom - top);
+  const zero = y(0);
+  const step = Math.ceil(n / 12);
+  const g = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'trend', role: 'img', 'aria-label': ariaLabel });
+  g.append(s('line', { x1: 0, x2: W, y1: zero, y2: zero, class: 'axis' }));
+  items.forEach((x, i) => {
+    const cx = band * i + band / 2;
+    const x0 = cx - bw / 2;
+    const v = x.v || 0;
+    const yv = y(v);
+    const hgt = Math.abs(zero - yv);
+    const r = Math.min(4, hgt / 2, bw / 2);
+    const cls = `tbar${x.sel ? ' sel' : ''}${x.has ? '' : ' nodata'}${diverging ? (v < 0 ? ' neg' : ' pos') : ''}`;
+    const grp = s('g', { class: cls });
+    grp.append(s('title', {}, x.title || `${x.label}: ${x.has ? money(v) : 'ni podatkov'}`));
+    if (hgt > 0.5) {
+      const d = v >= 0
+        ? `M${x0},${zero} V${yv + r} A${r},${r} 0 0 1 ${x0 + r},${yv} H${x0 + bw - r} A${r},${r} 0 0 1 ${x0 + bw},${yv + r} V${zero} Z`
+        : `M${x0},${zero} V${yv - r} A${r},${r} 0 0 0 ${x0 + r},${yv} H${x0 + bw - r} A${r},${r} 0 0 0 ${x0 + bw},${yv - r} V${zero} Z`;
+      grp.append(s('path', { d, class: 'tfill' }));
+    }
+    if (i % step === 0 || x.sel) grp.append(s('text', { x: cx, y: H - 12, class: 'tlabel', 'text-anchor': 'middle' }, x.label));
+    if (x.sel && showValue && x.has) {
+      const ty = v >= 0 ? Math.max(12, yv - 6) : Math.min(H - 26, yv + 14);
+      grp.append(s('text', { x: Math.min(Math.max(cx, 36), W - 36), y: ty, class: 'tvalue', 'text-anchor': 'middle' }, diverging ? signed(v) : money(v)));
+    }
+    if (onTap) grp.append(s('rect', { x: band * i, y: 0, width: band, height: H, class: 'thit', onclick: () => onTap(x) }));
+    g.append(grp);
+  });
+  // Črta povprečja nad stolpci, napis z obrobo v barvi ozadja, da je berljiv.
+  if (avg !== null && items.filter((x) => x.has).length > 1) {
+    const ay = y(avg);
+    g.append(s('line', { x1: 0, x2: W, y1: ay, y2: ay, class: 'avgline' }));
+    g.append(s('text', { x: 2, y: ay - 4, class: 'avglabel', 'text-anchor': 'start' }, `povprečje ${money(Math.round(avg))}`));
+  }
+  return g;
+}
+
+// Majhen stolpčni graf za vrstico kategorije (zadnji mesec poudarjen).
+function spark(series) {
+  const W = 84;
+  const H = 26;
+  const n = series.length;
+  const band = W / Math.max(n, 1);
+  const bw = Math.max(1.5, band - (n > 12 ? 1 : 2));
+  const max = Math.max(1, ...series.map((v) => v || 0));
+  const g = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'spark', 'aria-hidden': 'true', preserveAspectRatio: 'none' });
+  series.forEach((v, i) => {
+    const hgt = v ? Math.max(1.5, (v / max) * (H - 2)) : 0;
+    if (v === null) g.append(s('rect', { x: i * band, y: H - 1, width: bw, height: 1, class: 'sp-none' }));
+    else if (hgt) g.append(s('rect', { x: i * band, y: H - hgt, width: bw, height: hgt, rx: Math.min(1.5, bw / 2), class: i === n - 1 ? 'sp-last' : 'sp' }));
+  });
+  return g;
+}
+
+function changeBadge(ch) {
+  if (!ch) return h('span', { class: 'chg flat' }, '–');
+  if (ch.isNew) return h('span', { class: 'chg up', title: ch.label }, 'novo');
+  const p = Math.round(ch.pct * 100);
+  if (Math.abs(p) < 5) return h('span', { class: 'chg flat', title: ch.label }, '≈ enako');
+  return h('span', { class: `chg ${p > 0 ? 'up' : 'down'}`, title: ch.label }, `${p > 0 ? '↑' : '↓'} ${Math.abs(p)} %`);
+}
+
+const monthShortYear = (ym) => `${monthShort(ym)} ${ym.slice(2, 4)}`;
+
+function modeSeg() {
+  return h('div', { class: 'seg', role: 'tablist' },
+    h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.pMode !== 'obdobje'), class: S.pMode !== 'obdobje' ? 'on' : '', onclick: () => { S.pMode = 'mesec'; renderPregled(); } }, 'Mesec'),
+    h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.pMode === 'obdobje'), class: S.pMode === 'obdobje' ? 'on' : '', onclick: () => { S.pMode = 'obdobje'; renderPregled(); } }, 'Obdobje in trendi'),
+  );
+}
+
 function renderPregled() {
   const root = $('#view-pregled');
   if (!S.tx.length) {
     mount(root, empty('Še ni podatkov', 'Uvozi prvi mesečni izpisek iz Bank@Net (PDF). Prebere se samo na tem telefonu.', importBtn()));
     return;
   }
+  if (S.pMode === 'obdobje') return renderPeriod(root);
   const st = monthStats(S.month);
   const net = st.income - st.spend;
   const prev = months().filter((m) => m < S.month).slice(-6);
@@ -256,7 +345,7 @@ function renderPregled() {
     if (avg > 0) {
       const pct = Math.round(((st.spend - avg) / avg) * 100);
       compare = h('p', { class: 'muted small compare' },
-        `Poraba je ${Math.abs(pct)} % ${pct >= 0 ? 'večja' : 'manjša'} od povprečja ${prev.length === 1 ? 'prejšnjega meseca' : `prejšnjih ${prev.length} mesecev`} (${money(avg)}).`);
+        `Poraba je ${Math.abs(pct)} % ${pct >= 0 ? 'večja' : 'manjša'} od povprečja ${prev.length === 1 ? 'prejšnjega meseca' : `prejšnjih ${prev.length} mesecev`} (${money(avg)}).`);
     }
   }
 
@@ -266,7 +355,7 @@ function renderPregled() {
     h('span', { class: 'catname' }, e.id === null ? (isInc ? 'Nerazvrščeni prilivi' : 'Nerazvrščeno') : catName(e.id)),
     h('span', { class: 'catval' }, money(e.v)),
     h('span', { class: 'bar' }, h('span', { class: 'fill', style: { width: `${Math.max(1.5, (e.v / (isInc ? maxInc : maxExp)) * 100)}%` } })),
-    h('span', { class: 'catpct muted' }, total > 0 ? `${Math.round((e.v / total) * 100)} %` : ''),
+    h('span', { class: 'catpct muted' }, total > 0 ? `${Math.round((e.v / total) * 100)} %` : ''),
   );
 
   const limited = S.cats.filter((c) => c.type === 'odhodek' && c.limit > 0);
@@ -278,7 +367,7 @@ function renderPregled() {
 
   const rec = recurring().filter((r) => !r.hidden && r.status === 'aktivno');
   const recCard = rec.length ? h('button', { class: 'card linkcard', type: 'button', onclick: () => go('nacrt') },
-    h('span', {}, h('strong', {}, 'Ponavljajoči stroški'), h('span', { class: 'muted small block' }, `${rec.length}\u00a0${plural(rec.length, 'aktiven', 'aktivna', 'aktivni', 'aktivnih')} · ${money(rec.reduce((a, r) => a + r.yearly, 0))} na leto`)),
+    h('span', {}, h('strong', {}, 'Ponavljajoči stroški'), h('span', { class: 'muted small block' }, `${rec.length} ${plural(rec.length, 'aktiven', 'aktivna', 'aktivni', 'aktivnih')} · ${money(rec.reduce((a, r) => a + r.yearly, 0))} na leto`)),
     h('span', { class: 'linkval' }, `${money(rec.reduce((a, r) => a + r.monthly, 0))}`, h('span', { class: 'muted small block' }, 'na mesec')),
   ) : null;
 
@@ -291,6 +380,7 @@ function renderPregled() {
 
   mount(root,
     backupBanner(),
+    modeSeg(),
     monthBar(renderPregled),
     h('div', { class: 'kpis' },
       h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Poraba'), h('span', { class: 'kpiv' }, money(st.spend))),
@@ -318,44 +408,139 @@ function renderPregled() {
 function trendCard() {
   const ms = months();
   if (!ms.length) return null;
-  const last = ms.at(-1);
-  const first = ms[0] > addMonths(last, -11) ? ms[0] : addMonths(last, -11);
-  const range = [];
-  for (let m = first; m <= last; m = addMonths(m, 1)) range.push(m);
-  const vals = range.map((m) => ({ m, v: monthStats(m).spend, has: ms.includes(m) }));
-  const withData = vals.filter((x) => x.has);
+  const range = periodRange(ms, '12');
+  const items = range.map((m) => ({ key: m, label: monthShort(m), v: monthStats(m).spend, has: ms.includes(m), sel: m === S.month, title: `${monthName(m)}: ${money(monthStats(m).spend)}` }));
+  const withData = items.filter((x) => x.has);
   const avg = withData.length ? withData.reduce((a, x) => a + x.v, 0) / withData.length : 0;
-  const max = Math.max(1, ...vals.map((x) => x.v));
-  const W = 340;
-  const H = 168;
-  const top = 22;
-  const base = 136;
-  const band = W / Math.max(range.length, 6);
-  const bw = Math.min(28, band - 8);
-  const y = (v) => base - (v / max) * (base - top);
-  const g = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'trend', role: 'img', 'aria-label': `Poraba po mesecih, ${range.length} mesecev` });
-  g.append(s('line', { x1: 0, x2: W, y1: base, y2: base, class: 'axis' }));
-  if (withData.length > 1) {
-    const ay = y(avg);
-    g.append(s('line', { x1: 0, x2: W, y1: ay, y2: ay, class: 'avgline' }));
-    g.append(s('text', { x: W - 2, y: ay - 4, class: 'avglabel', 'text-anchor': 'end' }, `povprečje ${money(Math.round(avg))}`));
-  }
-  vals.forEach((x, i) => {
-    const cx = band * i + band / 2;
-    const x0 = cx - bw / 2;
-    const yt = y(x.v);
-    const hgt = base - yt;
-    const r = Math.min(4, hgt / 2, bw / 2);
-    const sel = x.m === S.month;
-    const grp = s('g', { class: `tbar${sel ? ' sel' : ''}${x.has ? '' : ' nodata'}` });
-    grp.append(s('title', {}, `${monthName(x.m)}: ${x.has ? money(x.v) : 'ni podatkov'}`));
-    if (hgt > 0.5) grp.append(s('path', { d: `M${x0},${base} V${yt + r} A${r},${r} 0 0 1 ${x0 + r},${yt} H${x0 + bw - r} A${r},${r} 0 0 1 ${x0 + bw},${yt + r} V${base} Z`, class: 'tfill' }));
-    grp.append(s('text', { x: cx, y: base + 16, class: 'tlabel', 'text-anchor': 'middle' }, monthShort(x.m)));
-    if (sel) grp.append(s('text', { x: Math.min(Math.max(cx, 34), W - 34), y: Math.max(12, yt - 6), class: 'tvalue', 'text-anchor': 'middle' }, money(x.v)));
-    grp.append(s('rect', { x: band * i, y: 0, width: band, height: H, class: 'thit', onclick: () => { if (x.has) { S.month = x.m; renderPregled(); } } }));
-    g.append(grp);
-  });
-  return h('div', { class: 'card' }, h('h3', {}, 'Poraba po mesecih'), g, h('p', { class: 'muted small' }, 'Tapni stolpec za izbiro meseca.'));
+  return h('div', { class: 'card' },
+    h('div', { class: 'cardhead' }, h('h3', {}, 'Poraba po mesecih'), h('button', { class: 'linkbtn', type: 'button', onclick: () => { S.pMode = 'obdobje'; renderPregled(); window.scrollTo(0, 0); } }, 'Trendi')),
+    barChart({ items, avg, onTap: (x) => { if (x.has) { S.month = x.key; renderPregled(); } }, ariaLabel: `Poraba po mesecih, ${range.length} mesecev` }),
+    h('p', { class: 'muted small' }, 'Tapni stolpec za izbiro meseca.'),
+  );
+}
+
+// ---------- PREGLED: obdobje in trendi ----------
+function renderPeriod(root) {
+  const ms = months();
+  const avail = Object.fromEntries(PERIODS.map(([k]) => [k, periodRange(ms, k).filter((m) => ms.includes(m)).length]));
+  if (!avail[S.period]) S.period = 'vse';
+  const range = periodRange(ms, S.period);
+  const pa = periodAnalysis(index(), range, S.catMap, ms);
+  const cn = (id) => (id === null ? 'Nerazvrščeno' : catName(id));
+  const rec = recurring().filter((r) => !r.hidden && r.status === 'aktivno');
+  const topM = merchants(S.tx, { aliases: aliases(), catMap: S.catMap, scope: (t) => range.includes(t.month) }).filter((m) => m.spend > 0);
+  const uncTx = S.tx.filter((t) => range.includes(t.month) && txMatchesCat(t, null)).length;
+  const ins = periodInsights(pa, { names: cn, fmt: money, monthName, topMerchant: topM[0] || null, recurringMonthly: rec.reduce((a, r) => a + r.monthly, 0), uncTx });
+
+  const chips = h('div', { class: 'chips' }, PERIODS.map(([k, label]) => h('button', {
+    class: `chip${S.period === k ? ' on' : ''}`,
+    type: 'button',
+    disabled: avail[k] ? null : true,
+    onclick: () => { S.period = k; renderPregled(); },
+  }, label)));
+  const rangeLabel = range.length ? `${monthShortYear(range[0])} – ${monthShortYear(range.at(-1))} · ${pa.n} ${plural(pa.n, 'mesec', 'meseca', 'meseci', 'mesecev')} s podatki` : '';
+
+  const insightRow = (i) => {
+    const act = i.cat !== undefined ? () => openCategory(i.cat, range)
+      : i.month ? () => { S.pMode = 'mesec'; S.month = i.month; renderPregled(); window.scrollTo(0, 0); }
+      : i.gkey ? () => openTxFilter({ gkey: i.gkey, name: i.name, all: true })
+      : i.rec ? () => go('nacrt')
+      : i.unc ? () => openTxFilter({ cat: null, all: true })
+      : i.tip ? () => go('uvoz') : null;
+    return h(act ? 'button' : 'div', { class: 'insight', type: act ? 'button' : null, onclick: act },
+      h('span', { class: `ins-icon ${i.tone}`, 'aria-hidden': 'true' }, i.icon),
+      h('span', { class: 'ins-text' }, i.text),
+      act ? h('span', { class: 'chev', 'aria-hidden': 'true' }, '›') : null,
+    );
+  };
+
+  const spendItems = pa.months.map((x) => ({ key: x.m, label: monthShort(x.m), v: x.spend, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? money(x.spend) : 'ni podatkov'}` }));
+  const netItems = pa.months.map((x) => ({ key: x.m, label: monthShort(x.m), v: x.has ? x.income - x.spend : 0, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? signed(x.income - x.spend) : 'ni podatkov'}` }));
+  const toMonth = (x) => { if (x.has) { S.pMode = 'mesec'; S.month = x.key; renderPregled(); window.scrollTo(0, 0); } };
+
+  const catRows = pa.categories.map((c) => h('button', { class: `trow${c.id === null ? ' unc' : ''}`, type: 'button', onclick: () => openCategory(c.id, range) },
+    h('span', { class: 'tname' }, cn(c.id)),
+    h('span', { class: 'ttotal' }, money(c.total)),
+    h('span', { class: 'tmeta' }, `${money(c.avg)}/mes. · ${Math.round((c.total / Math.max(1, pa.spend)) * 100)} %`),
+    spark(c.series),
+    changeBadge(c.change),
+  ));
+
+  const topTx = topTransactions(S.tx, range, S.catMap, 8);
+  const lastNet = pa.months.filter((x) => x.has).at(-1);
+  mount(root,
+    backupBanner(),
+    modeSeg(),
+    chips,
+    h('p', { class: 'muted small rangelabel' }, rangeLabel),
+    h('div', { class: 'kpis' },
+      h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Povprečna poraba na mesec'), h('span', { class: 'kpiv' }, money(pa.avgSpend))),
+      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Skupaj porabljeno'), h('span', { class: 'kpiv' }, money(pa.spend))),
+      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, pa.avgNet < 0 ? 'Primanjkljaj na mesec' : pa.rate === null ? 'Ostane na mesec' : `Ostane na mesec · ${Math.round(pa.rate * 100)} %`), h('span', { class: `kpiv ${pa.avgNet < 0 ? 'neg' : 'pos'}` }, signed(pa.avgNet))),
+    ),
+    ins.length ? h('div', { class: 'card' }, h('h3', {}, 'Ugotovitve'), h('div', { class: 'insights' }, ins.map(insightRow))) : null,
+    h('div', { class: 'card' },
+      h('h3', {}, 'Poraba po mesecih'),
+      barChart({ items: spendItems, avg: pa.avgSpend, onTap: toMonth, ariaLabel: 'Poraba po mesecih' }),
+      h('p', { class: 'muted small' }, 'Tapni stolpec za podrobnosti meseca.'),
+    ),
+    pa.income > 0 ? h('div', { class: 'card' },
+      h('h3', {}, 'Koliko ti ostane vsak mesec'),
+      barChart({ items: netItems, diverging: true, onTap: toMonth, showValue: false, ariaLabel: 'Prihodki minus poraba po mesecih' }),
+      lastNet ? h('p', { class: 'small chartnote' }, `${cap(monthName(lastNet.m))}: `, h('strong', { class: lastNet.income - lastNet.spend < 0 ? 'negt' : 'post' }, signed(lastNet.income - lastNet.spend))) : null,
+      h('p', { class: 'muted small' }, 'Prihodki minus poraba. Zeleno: ostalo ti je, rdeče: porabil si več, kot si dobil.'),
+    ) : null,
+    h('div', { class: 'card' },
+      h('h3', {}, 'Kategorije skozi čas'),
+      h('p', { class: 'muted small' }, pa.n >= 6 ? 'Puščica: zadnji 3 meseci proti prejšnjim 3. Tapni kategorijo za podrobnosti.' : 'Puščica: zadnji mesec proti povprečju prej. Tapni kategorijo za podrobnosti.'),
+      pa.categories.length ? h('div', { class: 'tlist' }, catRows) : h('p', { class: 'muted' }, 'V obdobju ni odlivov.'),
+    ),
+    topM.length ? h('div', { class: 'card' },
+      h('h3', {}, 'Največ porabe pri'),
+      h('ol', { class: 'toplist ranked' }, topM.slice(0, 10).map((m, i) => h('li', {}, h('button', { type: 'button', class: 'toprow', onclick: () => openTxFilter({ gkey: m.gkey, name: m.name, all: true }) },
+        h('span', { class: 'catname' }, h('span', { class: 'rank' }, `${i + 1}.`), m.name), h('span', { class: 'muted small' }, `${m.count}×`), h('span', { class: 'catval' }, money(m.spend)))))),
+    ) : null,
+    topTx.length ? h('div', { class: 'card' },
+      h('h3', {}, 'Največji posamezni stroški'),
+      h('ol', { class: 'toplist' }, topTx.map((t) => h('li', {}, h('button', { type: 'button', class: 'toprow', onclick: () => openTx(t) },
+        h('span', { class: 'catname' }, nameOf(t), h('span', { class: 'muted small block' }, `${shortDate(t.date)} ${t.date.slice(0, 4)} · ${t.splits?.length ? 'razdeljeno' : catName(t.cat)}`)),
+        h('span', {}),
+        h('span', { class: 'catval' }, money(-t.amount)))))),
+    ) : null,
+  );
+}
+
+// Podrobnosti kategorije v obdobju.
+function openCategory(catId, range) {
+  const dlg = $('#txdlg');
+  const ms = months();
+  const pa = periodAnalysis(index(), range, S.catMap, ms);
+  const c = pa.categories.find((x) => x.id === catId) || { total: 0, avg: 0, series: range.map(() => 0), change: null };
+  const name = catId === null ? 'Nerazvrščeno' : catName(catId);
+  const items = range.map((m, i) => ({ key: m, label: monthShort(m), v: c.series[i] || 0, has: ms.includes(m), sel: i === range.length - 1, title: `${monthName(m)}: ${money(c.series[i] || 0)}` }));
+  const mer = merchantsInCategory(S.tx, range, catId, aliases()).slice(0, 8);
+  const ch = c.change;
+  const row = (label, val) => h('div', { class: 'dl' }, h('dt', {}, label), h('dd', {}, val));
+  mount(dlg, h('form', { method: 'dialog', class: 'sheet-body' },
+    h('div', { class: 'sheet-head' },
+      h('div', {}, h('h2', { id: 'txdlg-title' }, name), h('p', { class: 'muted small' }, `${monthShortYear(range[0])} – ${monthShortYear(range.at(-1))}`)),
+      h('span', { class: 'bigamt' }, money(c.total)),
+    ),
+    h('dl', {},
+      row('Povprečno na mesec', money(c.avg)),
+      c.maxMonth ? row('Največ', `${money(c.maxValue)} (${monthName(c.maxMonth)})`) : null,
+      ch && ch.pct !== null ? row('Sprememba', `${ch.pct >= 0 ? '+' : '−'}${Math.abs(Math.round(ch.pct * 100))} % (${ch.label})`) : null,
+      pa.spend ? row('Delež porabe', `${Math.round((c.total / pa.spend) * 100)} %`) : null,
+    ),
+    barChart({ items, avg: c.avg, ariaLabel: `${name} po mesecih` }),
+    mer.length ? h('div', {}, h('h3', {}, 'Kje'), h('ol', { class: 'toplist' }, mer.map((m) => h('li', {}, h('button', { type: 'button', class: 'toprow', onclick: () => { dlg.close(); openTxFilter({ gkey: m.gkey, name: m.name, all: true }); } },
+      h('span', { class: 'catname' }, m.name), h('span', { class: 'muted small' }, `${m.count}×`), h('span', { class: 'catval' }, money(m.total))))))) : null,
+    h('div', { class: 'sheet-actions' },
+      h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Zapri'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => { dlg.close(); openTxFilter({ cat: catId, all: true }); } }, 'Transakcije'),
+    ),
+  ));
+  if (!dlg.open) dlg.showModal();
 }
 
 function openTxFilter({ cat, gkey = null, name = '', tag = null, all = false }) {

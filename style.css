@@ -294,12 +294,13 @@ footer { text-align: center; padding: 0 16px 28px; }
 .trend { width: 100%; height: auto; display: block; overflow: visible; }
 .trend .axis { stroke: var(--line); stroke-width: 1; }
 .trend .avgline { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 4; opacity: 0.8; }
-.trend .avglabel { fill: var(--muted); font-size: 10px; }
+.trend .avglabel { fill: var(--text); font-size: 10.5px; font-weight: 600; paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+.trend .avgline { pointer-events: none; }
 .trend .tfill { fill: var(--bar-muted); }
 .trend .sel .tfill { fill: var(--accent); }
 .trend .tlabel { fill: var(--muted); font-size: 11px; }
 .trend .sel .tlabel { fill: var(--text); font-weight: 700; }
-.trend .tvalue { fill: var(--text); font-size: 11px; font-weight: 700; }
+.trend .tvalue { fill: var(--text); font-size: 11px; font-weight: 700; paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
 .trend .thit { fill: transparent; cursor: pointer; }
 .trend .nodata .tlabel { opacity: 0.5; }
 
@@ -600,3 +601,74 @@ dl { margin: 8px 0; }
   .banner { flex-direction: column; align-items: stretch; }
 }
 .card .check + p { margin-top: 10px; }
+
+/* --- 2.3: obdobje in trendi --- */
+.chip:disabled { opacity: 0.4; }
+.rangelabel { margin: 0 2px 10px; }
+.insights { display: grid; }
+.insight {
+  display: flex; align-items: flex-start; gap: 12px;
+  width: 100%;
+  padding: 11px 0;
+  border: 0; border-bottom: 1px solid var(--line);
+  background: none; color: var(--text);
+  font: inherit; font-size: 15px; line-height: 1.4;
+  text-align: left;
+}
+button.insight { cursor: pointer; }
+button.insight:active { background: var(--track); }
+.insight:last-child { border-bottom: 0; }
+.ins-icon {
+  flex: none;
+  width: 28px; height: 28px; border-radius: 14px;
+  display: grid; place-items: center;
+  font-weight: 800; font-size: 14px;
+  background: var(--track); color: var(--text);
+}
+.ins-icon.up { background: color-mix(in srgb, var(--neg) 16%, transparent); color: var(--neg); }
+.ins-icon.down { background: color-mix(in srgb, var(--pos) 16%, transparent); color: var(--pos); }
+.ins-icon.warn { background: var(--warn-bg); color: var(--warn-text); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.ins-icon.info { background: var(--accent-soft); color: var(--accent-strong); }
+.ins-text { flex: 1; min-width: 0; padding-top: 3px; }
+.chev { flex: none; color: var(--muted); font-size: 22px; line-height: 1; padding-top: 3px; }
+.tlist { display: grid; }
+.trow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px 62px;
+  grid-template-areas: "name name total" "meta spark chg";
+  align-items: center;
+  column-gap: 10px; row-gap: 4px;
+  width: 100%;
+  padding: 11px 0;
+  border: 0; border-bottom: 1px solid var(--line);
+  background: none; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.trow:last-child { border-bottom: 0; }
+.trow:active { background: var(--track); }
+.tname { grid-area: name; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trow.unc .tname { color: var(--warn-text); }
+.ttotal { grid-area: total; justify-self: end; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tmeta { grid-area: meta; font-size: 13px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spark { grid-area: spark; width: 84px; height: 26px; display: block; }
+.spark .sp { fill: var(--bar-muted); }
+.spark .sp-last { fill: var(--accent); }
+.spark .sp-none { fill: var(--line); }
+.trow.unc .spark .sp-last { fill: var(--warn-line); }
+.chg { grid-area: chg; justify-self: end; font-size: 13px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chg.up { color: var(--neg); }
+.chg.down { color: var(--pos); }
+.chg.flat { color: var(--muted); font-weight: 500; }
+.trend .pos .tfill, .trend .sel.pos .tfill { fill: var(--pos); }
+.trend .neg .tfill, .trend .sel.neg .tfill { fill: var(--neg); }
+.trend .nodata .tfill { opacity: 0.4; }
+.toplist.ranked .rank { display: inline-block; min-width: 1.6em; color: var(--muted); font-weight: 600; }
+.toprow .catname .block { font-weight: 400; }
+.sheet .trend { margin: -4px 0 0; }
+.sheet h3 { margin: 0 0 4px; }
+.toprow .catname, .toprow .catval { grid-area: auto; }
+.toprow .catname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toprow .catname .block { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chartnote { margin-top: 4px; }
+.negt { color: var(--neg); }
+.post { color: var(--pos); }
