@@ -1,5 +1,11 @@
 # Poraba
 
+## Novo v 2.6
+
+- **Investicije so ločene od porabe:** kategorijo investicije ustvariš v Nastavitvah → Kategorije z vrsto »Investicije«. Zneski se pokažejo kot tretji kazalnik, ne zmanjšujejo razlike med prihodki in porabo, niti ne štejejo med največje stroške oziroma prejemnike.
+- **Daljši pregledi:** trendi omogočajo 24 in 36 mesecev ter 5 let. Graf investicij po mesecih je interaktiven; tap na mesec odpre mesečni pregled.
+- Obstoječe transakcije, ki so že označene kot navadni stroški, po potrebi prerazvrsti v investicijsko kategorijo.
+
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
 Izpisek se prebere **samo na telefonu**. Ni strežnika in ni analitike, po prvem obisku pa deluje tudi brez povezave.
 

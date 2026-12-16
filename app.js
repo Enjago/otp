@@ -11,13 +11,13 @@ import {
 import { decodePdfBase64, isIban, normIban, analyzeImport, fixCardRows, periodFromTx } from './uvoz.js';
 import * as db from './db.js';
 
-const VERSION = '2.5.0';
+const VERSION = '2.6.0';
 const DATA_VERSION = 3; // 3: nakupi s kartico prek »OTP BANKA« niso več bančni stroški
 const TITLES = { pregled: 'Pregled', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
 const BACKUP_DAYS = 30;
 const PROTECTED_CATS = new Set(['prenosi', 'banka', 'osebe']);
 const CATS_VERSION = 2;
-const TYPE_LABEL = { odhodek: 'Odhodek', prihodek: 'Prihodek', prenos: 'Ne šteje' };
+const TYPE_LABEL = { odhodek: 'Odhodek', investicija: 'Investicije', prihodek: 'Prihodek', prenos: 'Ne šteje' };
 const KIND_LABEL = { kartica: 'Kartica', nakazilo: 'Nakazilo', takojsnje: 'Takojšnje plačilo', banka: 'Banka', drugo: 'Drugo' };
 const SPREAD_OPTIONS = [1, 2, 3, 4, 6, 12, 24];
 
@@ -537,6 +537,7 @@ function renderPregled() {
     h('div', { class: 'kpis' },
       h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Poraba'), h('span', { class: 'kpiv' }, money(st.spend))),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Prihodki'), h('span', { class: 'kpiv' }, money(st.income))),
+      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Investicije'), h('span', { class: 'kpiv' }, money(st.investment))),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Razlika'), h('span', { class: `kpiv ${net < 0 ? 'neg' : 'pos'}` }, signed(net))),
     ),
     compare,
@@ -554,6 +555,7 @@ function renderPregled() {
     recCard,
     topCard,
     st.inc.length ? h('div', { class: 'card' }, h('h3', {}, 'Prihodki'), h('div', { class: 'catlist' }, st.inc.map((e) => catRow(e, st.income, true)))) : null,
+    st.investments.length ? h('div', { class: 'card' }, h('h3', {}, 'Investicije'), h('div', { class: 'catlist' }, st.investments.map((e) => catRow(e, st.investment, false)))) : null,
     trendCard(),
   );
 }
@@ -622,6 +624,7 @@ function renderPeriod(root) {
 
   const spendItems = pa.months.map((x) => ({ key: x.m, label: monthShort(x.m), v: x.spend, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? money(x.spend) : 'ni podatkov'}` }));
   const netItems = pa.months.map((x) => ({ key: x.m, label: monthShort(x.m), v: x.has ? x.income - x.spend : 0, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? signed(x.income - x.spend) : 'ni podatkov'}` }));
+  const investmentItems = pa.months.map((x) => ({ key: x.m, label: monthShort(x.m), v: x.investment, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${money(x.investment)} investicij` }));
   const toMonth = (x) => { if (x.has) { S.pMode = 'mesec'; S.month = x.key; renderPregled(); window.scrollTo(0, 0); } };
 
   const catRows = pa.categories.map((c) => h('button', { class: `trow${c.id === null ? ' unc' : ''}`, type: 'button', onclick: () => openCategory(c.id, range) },
@@ -643,6 +646,7 @@ function renderPeriod(root) {
     h('div', { class: 'kpis' },
       h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Povprečna poraba na mesec'), h('span', { class: 'kpiv' }, money(pa.avgSpend))),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Skupaj porabljeno'), h('span', { class: 'kpiv' }, money(pa.spend))),
+      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Skupaj investirano'), h('span', { class: 'kpiv' }, money(pa.investment))),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, pa.avgNet < 0 ? 'Primanjkljaj na mesec' : pa.rate === null ? 'Ostane na mesec' : `Ostane na mesec · ${Math.round(pa.rate * 100)} %`), h('span', { class: `kpiv ${pa.avgNet < 0 ? 'neg' : 'pos'}` }, signed(pa.avgNet))),
     ),
     ins.length ? h('div', { class: 'card' }, h('h3', {}, 'Ugotovitve'), h('div', { class: 'insights' }, ins.map(insightRow))) : null,
@@ -657,6 +661,7 @@ function renderPeriod(root) {
       lastNet ? h('p', { class: 'small chartnote' }, `${cap(monthName(lastNet.m))}: `, h('strong', { class: lastNet.income - lastNet.spend < 0 ? 'negt' : 'post' }, signed(lastNet.income - lastNet.spend))) : null,
       h('p', { class: 'muted small' }, 'Prihodki minus poraba. Zeleno: ostalo ti je, rdeče: porabil si več, kot si dobil.'),
     ) : null,
+    pa.investment > 0 ? h('div', { class: 'card' }, h('h3', {}, 'Investicije po mesecih'), barChart({ items: investmentItems, onTap: toMonth, ariaLabel: 'Investicije po mesecih' }), h('p', { class: 'muted small' }, 'Investicije so ločene od porabe in prihodkov. Tapni mesec za pregled.')) : null,
     h('div', { class: 'card' },
       h('h3', {}, 'Kategorije skozi čas'),
       h('p', { class: 'muted small' }, pa.n >= 6 ? 'Puščica: zadnji 3 meseci proti prejšnjim 3. Tapni kategorijo za podrobnosti.' : 'Puščica: zadnji mesec proti povprečju prej. Tapni kategorijo za podrobnosti.'),
@@ -872,7 +877,7 @@ function openQuick(mode) {
   const st = { gi: 0, one: false, ti: 0, done: 0 };
 
   const catButtons = (onPick, current) => {
-    const types = [['odhodek', 'Stroški'], ['prihodek', 'Prihodki'], ['prenos', 'Ne šteje']];
+    const types = [['odhodek', 'Stroški'], ['investicija', 'Investicije'], ['prihodek', 'Prihodki'], ['prenos', 'Ne šteje']];
     return types.map(([type, label]) => {
       const cs = S.cats.filter((c) => c.type === type && !(mode === 'osebe' && c.id === 'osebe'));
       return cs.length ? h('div', { class: 'qgroup' }, h('span', { class: 'qlabel' }, label),
@@ -961,7 +966,7 @@ function openTx(t) {
   const existingRule = key ? S.rules.find((r) => r.op === 'je' && r.value === key) : null;
   const catOptions = (sel) => [
     h('option', { value: '' }, '— Nerazvrščeno —'),
-    ['odhodek', 'prihodek', 'prenos'].map((type) => h('optgroup', { label: TYPE_LABEL[type] },
+    ['odhodek', 'investicija', 'prihodek', 'prenos'].map((type) => h('optgroup', { label: TYPE_LABEL[type] },
       S.cats.filter((c) => c.type === type).map((c) => h('option', { value: c.id, selected: c.id === sel ? true : null }, c.name)))),
   ];
   const select = h('select', { class: 'select', 'aria-label': 'Kategorija' }, catOptions(t.cat));
