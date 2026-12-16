@@ -1,38 +1,52 @@
-# Poraba – faza 1: analiza postavitve izpiska
+# Poraba
 
-Spletna aplikacija za iPhone, ki prebere PDF izpisek iz Bank@Net **samo na telefonu** in izvozi njegovo postavitev
-(koordinate besedila) z zamaskiranimi podatki. Ta izvoz je osnova za razčlenjevalnik izpiskov v fazi 2.
+Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
+Izpisek se prebere **samo na telefonu**. Ni strežnika in ni analitike, po prvem obisku pa deluje tudi brez povezave.
 
-- Brez strežnika, brez analitike, brez zunanjih knjižnic s spleta (pdf.js je priložen).
-- Po prvem obisku deluje tudi brez povezave.
-- Imena, naslovi, IBAN-i, zneski in opisi transakcij se zamaskirajo (`x`, `X`, `9`). Ohranijo se postavitev, oblika datumov in zneskov ter tipični napisi.
+## Posodobitev z verzije 1
 
-## 1. Objava na GitHub Pages
+V repozitoriju izberi **Add file → Upload files** in naloži **vse datoteke iz tega zipa**. Obstoječe se zamenjajo, nove se dodajo.
+Ko aplikacijo naslednjič odpreš z internetom, se sama posodobi in enkrat ponovno naloži.
 
-1. Na github.com ustvari nov repozitorij, npr. `poraba`, nastavi ga na **Public** in tapni **Create repository**.
-2. V repozitoriju izberi **Add file → Upload files** in naloži **vse datoteke iz tega zipa** (ne zipa in ne mape, samo datoteke). Potem tapni **Commit changes**.
-   - Na iPhonu najprej v aplikaciji Datoteke tapni zip, da se razpakira. Na GitHubu nato izberi **choose your files → Brskaj**, odpri razpakirano mapo, tapni **Izberi** in označi vse datoteke.
-   - Če GitHub na telefonu ne pokaže gumba za nalaganje, v Safariju tapni **aA → Zahtevaj namizno spletno mesto**.
-3. Odpri **Settings → Pages**. Pri **Source** izberi **Deploy from a branch**, pri **Branch** pa **main** in **/ (root)**. Tapni **Save**.
-4. Čez 1–2 minuti je aplikacija na naslovu `https://TVOJE-UPORABNISKO-IME.github.io/poraba/`.
+Prva objava, nastavitev GitHub Pages in namestitev na začetni zaslon gredo enako kot pri fazi 1:
+**Settings → Pages → Deploy from a branch → main / (root)**, nato v Safariju **Deli → Dodaj na začetni zaslon**.
 
-## 2. Namestitev na iPhone
+## Uporaba
 
-Naslov odpri v Safariju, tapni **Deli → Dodaj na začetni zaslon**. Od zdaj aplikacijo odpiraš z ikone **Poraba**.
+1. **Uvoz:** izpisek iz Bank@Net/mBank@Net shrani v Datoteke, v zavihku **Uvoz** tapni **Izberi izpisek (PDF)**.
+   - Aplikacija preveri, da se izide **začetno stanje + promet = končno stanje** in da se tekoče stanje ujema v vsaki vrstici. Če se ne, izpiska ne uvozi.
+   - Že uvožene transakcije (isti ID transakcije) preskoči, zato ponovni uvoz istega izpiska ne podvoji ničesar.
+   - Vsak uvoz lahko pod **Uvoženi izpiski** razveljaviš.
+2. **Pregled:** poraba, prihodki in razlika za mesec, poraba po kategorijah ter poraba po mesecih. Tapni kategorijo, da vidiš njene transakcije.
+3. **Razvrščanje:** tapni transakcijo in izberi kategorijo.
+   - Kljukica **»Uporabi za vse transakcije …«** ustvari pravilo za tega prejemnika, ki velja zdaj in za prihodnje uvoze.
+   - Brez kljukice velja izbira samo za to transakcijo. Ročna izbira ima vedno prednost pred pravili.
+4. **Nastavitve:** kategorije, tvoja pravila, varnostna kopija (JSON), izvoz transakcij (CSV za Excel) in obnova iz kopije.
 
-## 3. Uporaba (faza 1)
+### Varnostna kopija
 
-1. Iz Bank@Net/mBank@Net shrani mesečni izpisek (PDF) v Datoteke.
-2. V aplikaciji tapni **Izberi izpisek (PDF)** in ga izberi. Če je PDF zaščiten z geslom, ga aplikacija vpraša (geslo se nikamor ne shrani).
-3. **Preglej predogled.** Če je kakšen napis (glava stolpcev, »Končno stanje«, »Skupaj« …) ostal zamaskiran, tapni to vrstico, da jo razkriješ. Vrstic z osebnimi podatki ne razkrivaj.
-4. Tapni **Deli JSON** in datoteko shrani v Datoteke. Nato jo pripni v pogovor s Claudom.
+Podatki so samo v tem telefonu. Če aplikacijo odstraniš z začetnega zaslona ali izgubiš telefon, so izgubljeni.
+Po vsakem uvozu zato v **Nastavitvah** izvozi kopijo in jo shrani v Datoteke ali iCloud Drive. Aplikacija te na to opomni.
 
-Najbolj pomagata dva izpiska: eden z več stranmi in eden s čim več vrstami transakcij (kartica, trajnik, UPN, dvig gotovine, priliv).
+### Kategorija »Prenosi na kartico«
 
-## Posodobitve
+Kategorija »Prenosi na kartico« (opis »PRENOS NA KARTICO«) privzeto šteje v porabo, ker se nakupi s te kartice na izpisku TRR ne vidijo.
+Če gre za prenos na varčevalni račun, mu izberi kategorijo **Prenosi (ne šteje)**.
 
-Ko dobiš novo verzijo, v repozitoriju zamenjaj vse datoteke z novimi. Ko aplikacijo naslednjič odpreš z internetom, se posodobi. Včasih jo je treba zapreti in odpreti dvakrat.
+## Če se izpisek ne uvozi
 
-## Licence
+Če banka spremeni obliko izpiska, odpri **Orodje za analizo postavitve** (povezava je pod Uvoz in v Nastavitvah).
+Izvozi zamaskirano postavitev in jo pošlji Claudu, da posodobi razčlenjevalnik.
 
-`pdf.min.js` in `pdf.worker.min.js` sta Mozilla pdf.js (legacy build 6.5.438) z licenco Apache 2.0. Obvestilo o licenci je na začetku obeh datotek.
+## Datoteke
+
+| Datoteka | Namen |
+|---|---|
+| `index.html`, `app.js`, `style.css` | aplikacija |
+| `parser.js` | razčlenjevalnik izpiska OTP banke |
+| `categorize.js` | kategorije in pravila |
+| `db.js` | shranjevanje v IndexedDB na telefonu |
+| `layout.js`, `pdfload.js` | branje PDF-ja |
+| `analiza.html`, `analiza.js` | orodje za analizo postavitve |
+| `sw.js`, `manifest.webmanifest`, ikone | delovanje brez povezave in namestitev |
+| `pdf.min.js`, `pdf.worker.min.js` | Mozilla pdf.js 6.5.438 (legacy), licenca Apache 2.0 |

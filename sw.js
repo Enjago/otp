@@ -1,11 +1,17 @@
 // sw.js – shrani aplikacijo za delo brez povezave. Ob vsaki novi verziji povečaj CACHE.
-const CACHE = 'poraba-faza1-v1';
+const CACHE = 'poraba-v2.0.0';
 const FILES = [
   './',
   './index.html',
   './style.css',
   './app.js',
+  './db.js',
+  './parser.js',
+  './categorize.js',
   './layout.js',
+  './pdfload.js',
+  './analiza.html',
+  './analiza.js',
   './pdf.min.js',
   './pdf.worker.min.js',
   './manifest.webmanifest',
@@ -15,7 +21,11 @@ const FILES = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  event.waitUntil(
+    caches.open(CACHE)
+      .then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (event) => {

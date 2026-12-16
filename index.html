@@ -13,45 +13,44 @@
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="icon" href="icon-192.png">
   <link rel="stylesheet" href="style.css">
-  <title>Poraba – analiza izpiska</title>
+  <title>Poraba</title>
   <script type="module" src="app.js"></script>
 </head>
-<body>
+<body class="app">
   <header class="top">
-    <h1>Poraba</h1>
-    <p class="sub">Faza 1 · analiza postavitve izpiska</p>
+    <h1 id="title">Poraba</h1>
   </header>
 
-  <main>
-    <section class="card">
-      <p>Izberi PDF izpisek iz Bank@Net. Aplikacija ga prebere <strong>samo na tem telefonu</strong> – nič se ne pošlje na splet.</p>
-      <label class="btn primary block" for="file">Izberi izpisek (PDF)</label>
-      <input id="file" class="visually-hidden" type="file" accept="application/pdf,.pdf">
-      <p id="status" class="status" role="status" aria-live="polite"></p>
-    </section>
-
-    <section id="result" class="card" hidden>
-      <h2>Rezultat</h2>
-      <p id="summary"></p>
-      <p id="meta" class="muted small"></p>
-      <div class="note">
-        <strong>Preden deliš, preglej predogled.</strong>
-        Imena, naslovi, IBAN-i, zneski in opisi so zamaskirani (<code>x</code>, <code>X</code>, <code>9</code>).
-        Če je ostal zamaskiran kakšen <em>napis</em> (glava stolpcev, »Končno stanje«, »Skupaj« …), tapni to vrstico, da jo razkriješ.
-        Vrstic z osebnimi podatki ne razkrivaj.
-      </div>
-      <div id="preview" class="preview"></div>
-      <div class="actions">
-        <span id="revealCount" class="muted small"></span>
-        <div class="buttons">
-          <button id="share" class="btn primary" type="button">Deli JSON</button>
-          <button id="download" class="btn" type="button">Prenesi</button>
-          <button id="copy" class="btn" type="button">Kopiraj</button>
-        </div>
-      </div>
-    </section>
+  <main id="main">
+    <section id="view-pregled" class="view" aria-labelledby="title"></section>
+    <section id="view-transakcije" class="view" hidden></section>
+    <section id="view-uvoz" class="view" hidden></section>
+    <section id="view-nastavitve" class="view" hidden></section>
+    <noscript><p class="card">Aplikacija potrebuje JavaScript.</p></noscript>
   </main>
 
-  <footer class="muted small">Brez strežnika in brez analitike. Po prvem obisku deluje tudi brez povezave. <span id="ver"></span></footer>
+  <nav class="tabbar" aria-label="Glavni meni">
+    <button type="button" data-view="pregled" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-6"/></svg>
+      <span>Pregled</span>
+    </button>
+    <button type="button" data-view="transakcije" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>
+      <span>Transakcije</span>
+    </button>
+    <button type="button" data-view="uvoz" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+      <span>Uvoz</span>
+    </button>
+    <button type="button" data-view="nastavitve" class="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+      <span>Nastavitve</span>
+    </button>
+  </nav>
+
+  <dialog id="txdlg" class="sheet" aria-labelledby="txdlg-title"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <input id="pdfpick" class="visually-hidden" type="file" accept="application/pdf,.pdf" tabindex="-1">
+  <input id="jsonpick" class="visually-hidden" type="file" accept="application/json,.json" tabindex="-1">
 </body>
 </html>
