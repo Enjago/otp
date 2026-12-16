@@ -3,6 +3,13 @@
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
 Izpisek se prebere **samo na telefonu**. Ni strežnika in ni analitike, po prvem obisku pa deluje tudi brez povezave.
 
+## Novo v 2.4
+
+- **Več računov:** uvoziš lahko tudi izpiske kartice ali drugega računa v isti obliki. Prenosi med tvojimi računi (npr. »PRENOS NA KARTICO«) se izločijo iz porabe, ko je uvožen izpisek obeh strani za tisti mesec – nakupi s kartice pa štejejo. Imena računov urediš v Nastavitvah → Računi.
+- **Kam gre denar, ki ga pošiljaš sebi:** Pregled in Nastavitve → Računi pokažeta končnico računa in znesek, da veš, kateri izpisek prenesti.
+- **Med osebami (Flik):** takojšnja plačila osebam imajo svojo kategorijo (prilivi od oseb jo zmanjšajo).
+- **Hitro razvrščanje:** po prejemnikih ali osebah z enim tapom, ali ena po ena.
+
 ## Novo v 2.3
 
 - **Pregled → Obdobje in trendi:** zadnji 3/6/12 mesecev, letos, lani ali vse. Povprečna mesečna poraba, koliko ti ostane vsak mesec, samodejne ugotovitve (kaj raste, kaj pada, najdražji mesec), kategorije skozi čas z mini grafom in spremembo, največ porabe pri, največji posamezni stroški. Tapni kategorijo za podrobnosti po mesecih in seznam, kje je šel denar.

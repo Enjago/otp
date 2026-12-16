@@ -6,13 +6,15 @@ import {
   buildMonthIndex, monthStats as calcMonth, merchants, detectRecurring, groupKey, displayName,
   parts, claudeExport, parseClaudeRules, addMonths,
   PERIODS, periodRange, periodAnalysis, topTransactions, merchantsInCategory, periodInsights,
+  markInternal, ownTargets, quickGroups,
 } from './insights.js';
 import * as db from './db.js';
 
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 const TITLES = { pregled: 'Pregled', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
 const BACKUP_DAYS = 30;
-const PROTECTED_CATS = new Set(['prenosi', 'banka']);
+const PROTECTED_CATS = new Set(['prenosi', 'banka', 'osebe']);
+const CATS_VERSION = 2;
 const TYPE_LABEL = { odhodek: 'Odhodek', prihodek: 'Prihodek', prenos: 'Ne šteje' };
 const KIND_LABEL = { kartica: 'Kartica', nakazilo: 'Nakazilo', takojsnje: 'Takojšnje plačilo', banka: 'Banka', drugo: 'Drugo' };
 const SPREAD_OPTIONS = [1, 2, 3, 4, 6, 12, 24];
@@ -121,9 +123,22 @@ const index = () => (IDX ||= buildMonthIndex(S.tx));
 const monthStats = (ym) => calcMonth(index(), ym, S.catMap);
 const recurring = () => detectRecurring(S.tx, { catMap: S.catMap, aliases: aliases(), latestMonth: months().at(-1), hidden: S.meta.recHidden || [] });
 
+// Označi prenose med lastnimi računi in znova razvrsti; vrne spremenjene transakcije.
 function recategorize() {
-  return applyRules(S.tx, allRules(S.rules));
+  const a = markInternal(S.tx, S.batches);
+  const b = applyRules(S.tx, allRules(S.rules));
+  return [...new Set([...a, ...b])];
 }
+
+// Imena računov (prvi uvoženi je »Glavni račun«).
+function accountName(iban) {
+  if (!iban) return 'Račun';
+  const named = S.meta.accounts?.[iban];
+  if (named) return named;
+  const first = [...S.batches].sort((x, y) => x.created.localeCompare(y.created))[0];
+  return first && first.account === iban ? 'Glavni račun' : `Račun ••••${iban.slice(-4)}`;
+}
+const accountsList = () => [...new Set(S.batches.map((b) => b.account).filter(Boolean))];
 
 async function saveMeta(k, v) {
   S.meta[k] = v;
@@ -161,12 +176,26 @@ async function init() {
     S.tx = tx;
     S.batches = batches;
     S.meta = Object.fromEntries(meta.map((m) => [m.k, m.v]));
+    if ((S.meta.catsVersion || 1) < CATS_VERSION) await migrateCats();
   } catch (err) {
     $('#main').replaceChildren(h('p', { class: 'card error' }, `Shramba ni dostopna: ${err?.message || err}`));
     return;
   }
   S.month = months().at(-1) || null;
   go('pregled');
+}
+
+// Nove privzete kategorije (npr. »Med osebami (Flik)«) dodamo obstoječim uporabnikom in znova razvrstimo.
+async function migrateCats() {
+  const have = new Set(S.cats.map((c) => c.id));
+  const add = [];
+  DEFAULT_CATEGORIES.forEach((c, i) => {
+    if (!have.has(c.id)) add.push({ ...c, order: i - 0.5 });
+  });
+  if (add.length) setCats([...S.cats, ...add]);
+  const changed = recategorize();
+  await db.commit([{ store: 'cats', put: add }, { store: 'tx', put: changed }, { store: 'meta', put: [{ k: 'catsVersion', v: CATS_VERSION }] }]);
+  S.meta.catsVersion = CATS_VERSION;
 }
 
 function registerSW() {
@@ -389,10 +418,11 @@ function renderPregled() {
     ),
     compare,
     st.spreadUsed ? h('p', { class: 'muted small compare' }, 'Vključuje dele stroškov, ki si jih razdelil na več mesecev.') : null,
-    st.unc ? h('button', { class: 'callout', type: 'button', onclick: () => openTxFilter({ cat: null }) },
+    st.unc ? h('button', { class: 'callout', type: 'button', onclick: () => openQuick('unc') },
       h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '!'),
-      h('span', {}, h('strong', {}, `${txWord(st.unc)} brez kategorije.`), ' Tapni in jih razvrsti – ali pa jih pošlji Claudu.'),
+      h('span', {}, h('strong', {}, `${txWord(st.unc)} brez kategorije.`), ' Tapni za hitro razvrščanje po prejemnikih.'),
     ) : null,
+    ownHint(S.month),
     limitsCard,
     h('div', { class: 'card' },
       h('h3', {}, 'Poraba po kategorijah'),
@@ -402,6 +432,19 @@ function renderPregled() {
     topCard,
     st.inc.length ? h('div', { class: 'card' }, h('h3', {}, 'Prihodki'), h('div', { class: 'catlist' }, st.inc.map((e) => catRow(e, st.income, true)))) : null,
     trendCard(),
+  );
+}
+
+// Koliko je šlo ta mesec na tvoje druge račune, katerih izpiskov še nisi uvozil.
+function ownHint(month) {
+  const ot = ownTargets(S.tx.filter((t) => t.month === month));
+  const sum = ot.accounts.reduce((a, x) => a + x.total, 0) + ot.flik.total;
+  if (sum <= 0) return null;
+  const parts2 = ot.accounts.map((a) => `••••${a.iban.slice(-4)}: ${money(a.total)}`);
+  if (ot.flik.total) parts2.push(`Flik sebi: ${money(ot.flik.total)}`);
+  return h('button', { class: 'hint wide', type: 'button', onclick: () => go('nastavitve') },
+    h('p', {}, h('strong', {}, `${money(sum)} je šlo na tvoje druge račune`), ` (${parts2.join(', ')}). Kaj si s tem kupil, je na izpisku tistega računa – uvozi ga, pa bo vidno.`),
+    h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'),
   );
 }
 
@@ -537,6 +580,7 @@ function openCategory(catId, range) {
       h('span', { class: 'catname' }, m.name), h('span', { class: 'muted small' }, `${m.count}×`), h('span', { class: 'catval' }, money(m.total))))))) : null,
     h('div', { class: 'sheet-actions' },
       h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Zapri'),
+      catId === 'osebe' || catId === null ? h('button', { class: 'btn', type: 'button', onclick: () => openQuick(catId === 'osebe' ? 'osebe' : 'unc') }, 'Hitro razvrsti') : null,
       h('button', { class: 'btn primary', type: 'button', onclick: () => { dlg.close(); openTxFilter({ cat: catId, all: true }); } }, 'Transakcije'),
     ),
   ));
@@ -599,6 +643,7 @@ function renderTx() {
   });
 
   const rows = [];
+  const multiAcc = accountsList().length > 1;
   let curDay = null;
   for (const t of list) {
     if (t.date !== curDay) {
@@ -613,6 +658,7 @@ function renderTx() {
         h('span', { class: 'txsub' },
           h('span', { class: `tag${unc ? ' warn' : ''}` }, split ? `Razdeljeno na ${split} ${plural(split, 'del', 'dela', 'dele', 'delov')}` : catName(t.cat)),
           t.spread > 1 ? h('span', { class: 'tag' }, `÷${t.spread} mes.`) : null,
+          multiAcc ? h('span', { class: 'tag acc' }, accountName(t.account)) : null,
           (t.tags || []).map((tg) => h('span', { class: 'tag tagchip' }, `#${tg}`)),
           ' ', KIND_LABEL[t.kind] || ''),
       ),
@@ -627,8 +673,12 @@ function renderTx() {
     search,
     chips,
     f.cat === null && uncCount ? h('div', { class: 'hint' },
-      h('p', {}, h('strong', {}, 'Ne da se ti razvrščati ročno?'), ' Pošlji seznam prejemnikov Claudu in uvozi njegova pravila (Nastavitve → Razvrščanje s Claudom).'),
-      h('button', { class: 'btn small', type: 'button', onclick: () => go('nastavitve') }, 'Odpri'),
+      h('p', {}, h('strong', {}, 'Hitreje: '), 'razvrščaj po prejemnikih z enim tapom. Trgovce lahko pošlješ tudi Claudu (Nastavitve).'),
+      h('button', { class: 'btn small primary', type: 'button', onclick: () => openQuick('unc') }, 'Hitro razvrsti'),
+    ) : null,
+    f.cat === 'osebe' ? h('div', { class: 'hint' },
+      h('p', {}, h('strong', {}, 'Plačila osebam: '), 'pojdi skozi osebe in jim določi, za kaj je bilo (npr. najemnina, večerja, vrnjen dolg).'),
+      h('button', { class: 'btn small primary', type: 'button', onclick: () => openQuick('osebe') }, 'Razvrsti'),
     ) : null,
     h('p', { class: 'muted small' }, `${txWord(list.length)} · skupaj ${signed(total)}`),
     list.length ? h('div', { class: 'txlist' }, rows) : h('p', { class: 'card muted' }, 'Ni zadetkov.'),
@@ -682,6 +732,103 @@ function openMerchant(m) {
     ),
   ));
   dlg.showModal();
+}
+
+// ---------- hitro razvrščanje ----------
+function openQuick(mode) {
+  const dlg = $('#txdlg');
+  const filter = mode === 'osebe'
+    ? (t) => t.cat === 'osebe' && !t.manualCat && !(t.splits && t.splits.length)
+    : (t) => !(t.splits && t.splits.length) && !S.catMap[t.cat];
+  const groups = quickGroups(S.tx, filter, aliases());
+  if (!groups.length) {
+    toast('Ni česa razvrstiti.');
+    return;
+  }
+  const st = { gi: 0, one: false, ti: 0, done: 0 };
+
+  const catButtons = (onPick, current) => {
+    const types = [['odhodek', 'Stroški'], ['prihodek', 'Prihodki'], ['prenos', 'Ne šteje']];
+    return types.map(([type, label]) => {
+      const cs = S.cats.filter((c) => c.type === type && !(mode === 'osebe' && c.id === 'osebe'));
+      return cs.length ? h('div', { class: 'qgroup' }, h('span', { class: 'qlabel' }, label),
+        h('div', { class: 'qgrid' }, cs.map((c) => h('button', { type: 'button', class: `qcat${c.id === current ? ' on' : ''}`, onclick: () => onPick(c.id) }, c.name)))) : null;
+    });
+  };
+
+  async function save(txs, cat, remember, key) {
+    const ruleOps = { store: 'rules', put: [], del: [] };
+    if (remember && key) {
+      const existing = S.rules.find((r) => r.op === 'je' && r.value === key);
+      const rule = existing ? { ...existing, cat, src: 'uporabnik' } : { id: `u:${Date.now()}`, op: 'je', value: key, cat, src: 'uporabnik', created: new Date().toISOString() };
+      S.rules = S.rules.filter((r) => r.id !== rule.id).concat(rule);
+      ruleOps.put.push(rule);
+      for (const t of txs) t.manualCat = null;
+    } else {
+      for (const t of txs) t.manualCat = cat;
+    }
+    const changed = recategorize();
+    await db.commit([ruleOps, { store: 'tx', put: [...new Set([...txs, ...changed])] }]);
+    st.done += txs.length;
+  }
+
+  function next() {
+    st.gi++;
+    st.one = false;
+    st.ti = 0;
+    step();
+  }
+
+  function step() {
+    if (st.gi >= groups.length) {
+      dlg.close();
+      toast(st.done ? `Razvrščeno: ${txWord(st.done)}` : 'Končano');
+      render();
+      return;
+    }
+    const g = groups[st.gi];
+    const live = g.txs.filter(filter);
+    if (!live.length) return next();
+    const progress = h('p', { class: 'muted small qprog' }, `${st.gi + 1} / ${groups.length} · ${mode === 'osebe' ? 'plačila osebam' : 'nerazvrščeno'}`);
+    const sumTxt = [g.out ? `odliv ${money(g.out)}` : '', g.inn ? `priliv ${money(g.inn)}` : ''].filter(Boolean).join(' · ');
+    if (!st.one) {
+      const remember = h('input', { type: 'checkbox', checked: !g.person && g.key ? true : null, disabled: g.key ? null : true });
+      mount(dlg, h('div', { class: 'sheet-body' },
+        progress,
+        h('div', { class: 'sheet-head' }, h('div', {}, h('h2', { id: 'txdlg-title' }, g.name), h('p', { class: 'muted small' }, `${txWord(live.length)} · ${sumTxt}`))),
+        h('ul', { class: 'qtx' }, live.slice(0, 6).map((t) => h('li', {},
+          h('span', {}, `${shortDate(t.date)} ${t.date.slice(0, 4)}`, t.opis && t.opis !== t.display ? h('span', { class: 'muted block small' }, t.opis) : null),
+          h('span', { class: `txamt${t.amount > 0 ? ' pos' : ''}` }, signed(t.amount))))),
+        live.length > 6 ? h('p', { class: 'muted small' }, `… in še ${live.length - 6}`) : null,
+        h('label', { class: 'check small' }, remember, h('span', {}, g.person ? 'Zapomni si za to osebo tudi v prihodnje' : 'Zapomni si za tega prejemnika tudi v prihodnje')),
+        catButtons(async (cat) => { await save(live, cat, remember.checked, g.key); next(); }),
+        h('div', { class: 'sheet-actions' },
+          h('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); render(); } }, 'Končaj'),
+          live.length > 1 ? h('button', { class: 'btn', type: 'button', onclick: () => { st.one = true; st.ti = 0; step(); } }, 'Ena po ena') : null,
+          h('button', { class: 'btn', type: 'button', onclick: next }, 'Preskoči'),
+        ),
+      ));
+    } else {
+      if (st.ti >= live.length) return next();
+      const t = live[st.ti];
+      mount(dlg, h('div', { class: 'sheet-body' },
+        progress,
+        h('div', { class: 'sheet-head' },
+          h('div', {}, h('h2', { id: 'txdlg-title' }, g.name), h('p', { class: 'muted small' }, `${st.ti + 1}. od ${live.length} · ${fmtDate(t.date)}`, t.opis && t.opis !== t.display ? ` · ${t.opis}` : '', t.ref ? ` · ${t.ref}` : '')),
+          h('span', { class: `bigamt${t.amount > 0 ? ' pos' : ''}` }, signed(t.amount)),
+        ),
+        catButtons(async (cat) => { await save([t], cat, false, null); step(); }),
+        h('div', { class: 'sheet-actions' },
+          h('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); render(); } }, 'Končaj'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { st.one = false; step(); } }, 'Nazaj'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { st.ti++; step(); } }, 'Preskoči'),
+        ),
+      ));
+    }
+    dlg.scrollTop = 0;
+  }
+  step();
+  if (!dlg.open) dlg.showModal();
 }
 
 function openTx(t) {
@@ -800,6 +947,9 @@ function openTx(t) {
         row('Stanje po transakciji', t.stanje !== null && t.stanje !== undefined ? money(t.stanje) : ''),
         row('ID transakcije', t.txId),
         row('Izpisek št.', t.stmtNo),
+        row('Račun', `${accountName(t.account)} (${maskIban(t.account)})`),
+        t.own && t.cpIban ? row('Na tvoj račun', `${maskIban(t.cpIban)}${accountsList().includes(t.cpIban) ? ` · ${accountName(t.cpIban)}` : ' · izpisek še ni uvožen'}`) : null,
+        t.internal ? row('Prenos', 'Med tvojimi uvoženimi računi – ne šteje v porabo.') : null,
       ),
     ),
   ));
@@ -1008,9 +1158,18 @@ async function pickStatement(file) {
     const have = new Set(S.tx.map((t) => t.id));
     const fresh = res.transactions.filter((t) => !have.has(t.id));
     const overlap = S.batches.filter((b) => b.account === res.meta.iban && b.periodFrom && res.meta.periodFrom && b.periodFrom <= res.meta.periodTo && res.meta.periodFrom <= b.periodTo);
-    const preview = fresh.map((t) => ({ ...t }));
-    applyRules(preview, allRules(S.rules));
-    S.pending = { res, fresh, dup: res.transactions.length - fresh.length, overlap, autoCat: preview.filter((t) => t.cat).length };
+    const freshIds = new Set(fresh.map((t) => t.id));
+    const sim = [...S.tx.map((t) => ({ ...t })), ...fresh.map((t) => ({ ...t }))];
+    markInternal(sim, [...S.batches, { account: res.meta.iban, periodFrom: res.meta.periodFrom, periodTo: res.meta.periodTo }]);
+    applyRules(sim, allRules(S.rules));
+    const simFresh = sim.filter((t) => freshIds.has(t.id));
+    const internalNew = sim.filter((t) => t.internal && (freshIds.has(t.id) || !S.tx.find((o) => o.id === t.id)?.internal)).length;
+    S.pending = {
+      res, fresh, dup: res.transactions.length - fresh.length, overlap,
+      autoCat: simFresh.filter((t) => t.cat).length,
+      newAccount: !!res.meta.iban && !accountsList().includes(res.meta.iban),
+      internalNew,
+    };
   } catch (err) {
     S.pending = { error: err?.message || String(err) };
   }
@@ -1029,13 +1188,14 @@ function importReport(p) {
   for (const w of res.warnings) checks.push(check('warn', w));
   if (overlap.length) checks.push(check('warn', `Obdobje se prekriva z že uvoženim izpiskom${overlap[0].stmtNo ? ` št. ${overlap[0].stmtNo}` : ''}. Že uvožene transakcije bodo preskočene.`));
   if (dup) checks.push(check(fresh.length ? 'warn' : 'err', fresh.length ? `${dup} transakcij je že uvoženih – preskočim jih.` : 'Ta izpisek je že v celoti uvožen.'));
+  if (p.internalNew) checks.push(check('ok', `${txWord(p.internalNew)} je prenosov med tvojimi računi – ne štejejo v porabo, da nič ni šteto dvakrat.`));
   const canImport = res.ok && fresh.length > 0;
   const row = (label, val) => h('div', { class: 'dl' }, h('dt', {}, label), h('dd', {}, val));
   return h('div', { class: 'card report' },
     h('h3', {}, `Izpisek${m.stmtNo ? ` št. ${m.stmtNo}` : ''} · ${res.bank}`),
     h('dl', {},
       row('Obdobje', m.periodFrom ? `${fmtDate(m.periodFrom)} – ${fmtDate(m.periodTo)}` : '—'),
-      row('Račun', maskIban(m.iban)),
+      row('Račun', p.newAccount && accountsList().length ? `${maskIban(m.iban)} · nov račun` : `${maskIban(m.iban)}${accountsList().includes(m.iban) ? ` · ${accountName(m.iban)}` : ''}`),
       row('Transakcij', `${res.transactions.length} (novih ${fresh.length})`),
       sm ? row('Začetno stanje', money(sm.opening)) : null,
       sm ? row('Bremenitve / dobropisi', `${money(sm.debit)} / ${money(sm.credit)}`) : null,
@@ -1062,17 +1222,21 @@ async function confirmImport() {
     t.imported = now;
     t.manualCat = null;
   }
-  applyRules(fresh, allRules(S.rules));
   const m = res.meta;
   const batch = { id, created: now, account: m.iban, stmtNo: m.stmtNo, stmtDate: m.stmtDate, periodFrom: m.periodFrom, periodTo: m.periodTo, opening: res.summary.opening, closing: res.summary.closing, count: fresh.length, skipped: dup };
+  S.tx.push(...fresh);
+  S.batches.push(batch);
+  const changed = recategorize();
   try {
-    await db.commit([{ store: 'tx', put: fresh }, { store: 'batches', put: [batch] }, { store: 'meta', put: [{ k: 'lastImport', v: now }] }]);
+    await db.commit([{ store: 'tx', put: [...new Set([...fresh, ...changed])] }, { store: 'batches', put: [batch] }, { store: 'meta', put: [{ k: 'lastImport', v: now }] }]);
   } catch (err) {
+    const ids = new Set(fresh.map((t) => t.id));
+    S.tx = S.tx.filter((t) => !ids.has(t.id));
+    S.batches = S.batches.filter((x) => x.id !== batch.id);
+    recategorize();
     toast(`Shranjevanje ni uspelo: ${err?.message || err}`);
     return;
   }
-  S.tx.push(...fresh);
-  S.batches.push(batch);
   S.meta.lastImport = now;
   navigator.storage?.persist?.().catch?.(() => {});
   const counts = {};
@@ -1105,6 +1269,8 @@ async function undoBatch(b) {
   const gone = new Set(ids);
   S.tx = S.tx.filter((t) => !gone.has(t.id));
   S.batches = S.batches.filter((x) => x.id !== b.id);
+  const changed = recategorize();
+  if (changed.length) await db.putMany('tx', changed);
   if (!months().includes(S.month)) S.month = months().at(-1) || null;
   toast('Uvoz razveljavljen');
   render();
@@ -1141,6 +1307,7 @@ function renderNastavitve() {
         h('button', { class: 'btn', type: 'button', onclick: () => openRuleImport() }, 'Uvozi odgovor'),
       ),
     ),
+    accountsCard(),
     h('div', { class: 'card' },
       h('h2', {}, 'Varnostna kopija'),
       h('p', { class: 'muted' }, 'Podatki so samo na tem telefonu. Kopijo shrani v Datoteke ali iCloud Drive – če aplikacijo izbrišeš z začetnega zaslona, se izbrišejo tudi podatki.'),
@@ -1178,6 +1345,35 @@ function renderNastavitve() {
       h('button', { class: 'btn danger', type: 'button', onclick: wipeAll }, 'Izbriši vse podatke'),
     ),
     h('p', { class: 'muted small center' }, `Poraba ${VERSION} · brez strežnika in brez analitike · deluje brez povezave`),
+  );
+}
+
+function accountsCard() {
+  const accs = accountsList();
+  if (!accs.length) return null;
+  const ot = ownTargets(S.tx);
+  const rename = async (iban) => {
+    const name = prompt('Ime računa (npr. Glavni račun, Kartica):', accountName(iban));
+    if (!name || !name.trim()) return;
+    await saveMeta('accounts', { ...(S.meta.accounts || {}), [iban]: name.trim() });
+    render();
+  };
+  return h('div', { class: 'card' },
+    h('h2', {}, 'Računi'),
+    h('ul', { class: 'setlist' }, accs.map((iban) => {
+      const bs = S.batches.filter((b) => b.account === iban).sort((a, b) => (a.periodFrom || '').localeCompare(b.periodFrom || ''));
+      return h('li', {},
+        h('div', {}, h('strong', {}, accountName(iban)), h('span', { class: 'muted small block' }, `${maskIban(iban)} · ${bs.length} izpiskov${bs.length ? ` · ${fmtDate(bs[0].periodFrom)} – ${fmtDate(bs.at(-1).periodTo)}` : ''}`)),
+        h('button', { class: 'btn small', type: 'button', onclick: () => rename(iban) }, 'Preimenuj'),
+      );
+    })),
+    ot.accounts.length || ot.flik.count ? h('div', { class: 'hint col' },
+      h('p', {}, h('strong', {}, 'Denar, ki ga pošiljaš sebi'), ' – kaj si z njim kupil, je na izpisku tistega računa. V Bank@Net poišči račun s spodnjo končnico, prenesi njegove izpiske in jih uvozi tukaj. Prenosi se potem ne štejejo dvakrat.'),
+      h('ul', { class: 'setlist compact' },
+        ot.accounts.map((a) => h('li', {}, h('span', {}, `Račun ••••${a.iban.slice(-4)}`, a.label ? h('span', { class: 'muted small block' }, a.label) : null), h('span', { class: 'small' }, `${money(a.total)} · ${a.count}×`))),
+        ot.flik.count ? h('li', {}, h('span', {}, 'Takojšnja plačila sebi (Flik)', h('span', { class: 'muted small block' }, 'verjetno na račun pri drugi banki, npr. Revolut')), h('span', { class: 'small' }, `${money(ot.flik.total)} · ${ot.flik.count}×`)) : null,
+      ),
+    ) : h('p', { class: 'muted small' }, accs.length > 1 ? 'Prenosi med temi računi se samodejno izločijo iz porabe.' : 'Uvoziš lahko tudi izpiske drugih računov ali kartic v isti obliki – prenosi med njimi se ne bodo šteli dvakrat.'),
   );
 }
 
@@ -1343,7 +1539,7 @@ async function exportBackup() {
     version: 2,
     app: VERSION,
     exported: now,
-    data: { cats: S.cats, rules: S.rules, batches: S.batches, tx: S.tx, settings: { aliases: aliases(), recHidden: S.meta.recHidden || [] } },
+    data: { cats: S.cats, rules: S.rules, batches: S.batches, tx: S.tx, settings: { aliases: aliases(), recHidden: S.meta.recHidden || [], accounts: S.meta.accounts || {}, catsVersion: S.meta.catsVersion || 1 } },
   };
   const ok = await shareOrDownload(JSON.stringify(data), `poraba-kopija-${now.slice(0, 10)}.json`, 'application/json');
   if (!ok) return;
@@ -1386,6 +1582,8 @@ async function restoreBackup(file) {
     { k: 'lastBackup', v: data.exported || new Date().toISOString() },
     { k: 'aliases', v: settings.aliases || {} },
     { k: 'recHidden', v: settings.recHidden || [] },
+    { k: 'accounts', v: settings.accounts || {} },
+    { k: 'catsVersion', v: settings.catsVersion || 1 },
   ];
   await db.commit([
     { store: 'cats', clear: true, put: cats },
@@ -1399,6 +1597,7 @@ async function restoreBackup(file) {
   S.batches = d.batches || [];
   S.tx = d.tx;
   for (const m of meta) S.meta[m.k] = m.v;
+  if ((S.meta.catsVersion || 1) < CATS_VERSION) await migrateCats();
   S.month = months().at(-1) || null;
   toast('Kopija obnovljena');
   go('pregled');

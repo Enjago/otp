@@ -385,3 +385,100 @@ export function periodInsights(pa, { names, fmt, monthName, topMerchant = null, 
   if (pa.n < 3) out.push({ icon: 'i', tone: 'info', tip: true, text: 'Za trende uvozi starejše izpiske: v Bank@Net so v arhivu tudi pretekli meseci. Več mesecev = bolj zanesljive ugotovitve.' });
   return out;
 }
+
+
+// ---------- več računov ----------
+const DAY = 86400000;
+const dayDiff = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / DAY;
+
+// Označi prenose med lastnimi UVOŽENIMI računi (t.internal), da se ne štejejo dvakrat.
+// 1) IBAN nasprotne stranke je eden od uvoženih računov; 2) lasten prenos z enakim nasprotnim zneskom na drugem računu (±3 dni).
+// batches: uvoženi izpiski ({ account, periodFrom, periodTo }). Prenos na drug račun je »notranji« samo,
+// če je izpisek ciljnega računa za tisti čas uvožen – sicer bi nakupi z njim manjkali in prenos mora šteti.
+export function markInternal(txs, batches = null) {
+  const accounts = new Set(txs.map((t) => t.account).filter(Boolean));
+  const changed = [];
+  const coverage = new Map();
+  if (batches && batches.length) {
+    for (const b of batches) {
+      if (!b.account || !b.periodFrom) continue;
+      if (!coverage.has(b.account)) coverage.set(b.account, []);
+      coverage.get(b.account).push([Date.parse(b.periodFrom) - 5 * DAY, Date.parse(b.periodTo) + DAY]);
+    }
+  } else {
+    for (const t of txs) {
+      if (!t.account || !t.month) continue;
+      if (!coverage.has(t.account)) coverage.set(t.account, []);
+      const from = Date.parse(`${t.month}-01`);
+      coverage.get(t.account).push([from - 5 * DAY, from + 32 * DAY]);
+    }
+  }
+  const covered = (account, date) => (coverage.get(account) || []).some(([f, to]) => { const d = Date.parse(date); return d >= f && d <= to; });
+  const set = (t, v) => {
+    if (!!t.internal !== v) {
+      if (v) t.internal = true;
+      else delete t.internal;
+      changed.push(t);
+    }
+  };
+  const flagged = new Set();
+  if (accounts.size > 1) {
+    for (const t of txs) if (t.kind !== 'banka' && t.cpIban && t.cpIban !== t.account && accounts.has(t.cpIban) && covered(t.cpIban, t.date) && covered(t.account, t.date)) flagged.add(t);
+    const byAmount = new Map();
+    for (const t of txs) {
+      const k = Math.abs(t.amount);
+      if (!byAmount.has(k)) byAmount.set(k, []);
+      byAmount.get(k).push(t);
+    }
+    for (const t of txs) {
+      if (flagged.has(t) || !(t.own || t.kind === 'takojsnje')) continue;
+      const match = (byAmount.get(Math.abs(t.amount)) || []).find((o) => o !== t && o.account !== t.account
+        && Math.sign(o.amount) === -Math.sign(t.amount) && dayDiff(o.date, t.date) <= 3 && (o.own || flagged.has(o) || o.cpIban === t.account));
+      if (match) {
+        flagged.add(t);
+        flagged.add(match);
+      }
+    }
+  }
+  for (const t of txs) set(t, flagged.has(t));
+  return changed;
+}
+
+// Lastni računi, na katere nakazuješ, a njihovih izpiskov še nisi uvozil.
+export function ownTargets(txs) {
+  const accounts = new Set(txs.map((t) => t.account).filter(Boolean));
+  const g = new Map();
+  let flik = { count: 0, total: 0, last: '' };
+  for (const t of txs) {
+    if (!t.own || t.internal || t.amount >= 0) continue;
+    if (t.cpIban) {
+      if (!g.has(t.cpIban)) g.set(t.cpIban, { iban: t.cpIban, count: 0, total: 0, last: '', label: t.opis || '' });
+      const m = g.get(t.cpIban);
+      m.count++;
+      m.total -= t.amount;
+      if (t.date > m.last) m.last = t.date;
+    } else if (!t.cpIban && t.kind === 'takojsnje') {
+      flik.count++;
+      flik.total -= t.amount;
+      if (t.date > flik.last) flik.last = t.date;
+    }
+  }
+  return { accounts: [...g.values()].sort((a, b) => b.total - a.total), flik };
+}
+
+// Skupine za hitro razvrščanje: transakcije, ki ustrezajo filtru, združene po prejemniku.
+export function quickGroups(txs, filter, aliases = {}) {
+  const g = new Map();
+  for (const t of txs) {
+    if (!filter(t)) continue;
+    const k = groupKey(t, aliases);
+    if (!g.has(k)) g.set(k, { gkey: k, name: displayName(t, aliases), key: nameKey(t.display), person: isPerson(t), txs: [], out: 0, inn: 0 });
+    const m = g.get(k);
+    m.txs.push(t);
+    if (t.amount < 0) m.out -= t.amount;
+    else m.inn += t.amount;
+  }
+  return [...g.values()]
+    .map((m) => ({ ...m, txs: m.txs.sort((a, b) => b.date.localeCompare(a.date)) }))
+    .sort((a, b) => (b.out + b.inn) - (a.out + a.inn));
+}

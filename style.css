@@ -672,3 +672,30 @@ button.insight:active { background: var(--track); }
 .chartnote { margin-top: 4px; }
 .negt { color: var(--neg); }
 .post { color: var(--pos); }
+
+/* --- 2.4: računi in hitro razvrščanje --- */
+.hint.wide { width: 100%; text-align: left; color: var(--text); font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; }
+.hint.col { display: block; }
+.hint.col p { margin-bottom: 8px; }
+.tag.acc { background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); }
+.qprog { margin: 0; }
+.qtx { list-style: none; margin: 0; padding: 0; border-radius: 12px; background: var(--track); }
+.qtx li { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.qtx li:last-child { border-bottom: 0; }
+.qtx li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.qgroup { display: grid; gap: 6px; }
+.qlabel { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.qgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.qcat {
+  min-height: 46px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  font: inherit; font-size: 14px; font-weight: 600; line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+}
+.qcat:active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.qcat.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

@@ -14,6 +14,7 @@ export const DEFAULT_CATEGORIES = [
   { id: 'gotovina', name: 'Gotovina', type: 'odhodek' },
   { id: 'kartice', name: 'Prenosi na kartico', type: 'odhodek' },
   { id: 'banka', name: 'Bančni stroški', type: 'odhodek' },
+  { id: 'osebe', name: 'Med osebami (Flik)', type: 'odhodek' },
   { id: 'drugo', name: 'Drugo', type: 'odhodek' },
   { id: 'placa', name: 'Plača', type: 'prihodek' },
   { id: 'prihodki', name: 'Drugi prihodki', type: 'prihodek' },
@@ -83,17 +84,24 @@ function score(rule) {
   return { je: 3000, regex: 2000, vsebuje: 1000 }[rule.op] + len;
 }
 
-// Vrne { cat, src, ruleId }. Ročna izbira ima vedno prednost, nato uporabnikova pravila, nato privzeta.
+// Vrne { cat, src, ruleId }. Vrstni red: ročna izbira, prenos med lastnimi uvoženimi računi, uporabnikova pravila,
+// takojšnja plačila (Flik), vgrajena pravila, lasten prenos, banka.
 export function categorize(tx, rules) {
   if (tx.manualCat) return { cat: tx.manualCat, src: 'rocno', ruleId: null };
+  if (tx.internal) return { cat: 'prenosi', src: 'samodejno', ruleId: null };
   const padded = ` ${normText(searchText(tx))} `;
   const key = nameKey(tx.display);
-  let best = null;
+  let bestUser = null;
+  let bestDefault = null;
   for (const r of rules) {
     if (!ruleMatches(r, tx, padded, key)) continue;
-    if (!best || score(r) > score(best)) best = r;
+    if (r.src === 'privzeto') {
+      if (!bestDefault || score(r) > score(bestDefault)) bestDefault = r;
+    } else if (!bestUser || score(r) > score(bestUser)) bestUser = r;
   }
-  if (best) return { cat: best.cat, src: best.src === 'privzeto' ? 'privzeto' : 'pravilo', ruleId: best.id };
+  if (bestUser) return { cat: bestUser.cat, src: 'pravilo', ruleId: bestUser.id };
+  if (tx.kind === 'takojsnje') return { cat: tx.own ? 'prenosi' : 'osebe', src: 'samodejno', ruleId: null };
+  if (bestDefault) return { cat: bestDefault.cat, src: 'privzeto', ruleId: bestDefault.id };
   if (tx.own) return { cat: 'prenosi', src: 'samodejno', ruleId: null };
   if (tx.kind === 'banka') return { cat: 'banka', src: 'samodejno', ruleId: null };
   return { cat: null, src: 'brez', ruleId: null };
