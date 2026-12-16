@@ -3,6 +3,43 @@
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
 Izpisek se prebere **samo na telefonu**. Ni strežnika in ni analitike, po prvem obisku pa deluje tudi brez povezave.
 
+## Novo v 2.5
+
+- **Izpiski kartice se preberejo pravilno:** številka računa (IBAN) in mesec se razbereta iz glave »ŠT. … ZA NOVEMBER 2026«. Nakupi s kartico, ki jih banka knjiži kot »OTP BANKA D.D.«, niso več »Bančni stroški« – prikaže se trgovec (npr. youtube.com) in se razvrsti po njem. Že uvoženi podatki se ob prvem zagonu popravijo samodejno (izvirnik ostane shranjen); provizije in nadomestila ostanejo bančni stroški.
+- **Stare izpiske kartice dodeli računu:** izpiski kartice, uvoženi pred 2.5, nimajo računa. V **Nastavitve → Računi → Izpiski brez računa** jih označi, izberi račun (npr. »Račun ••••1234 · PRENOS NA KARTICO«) in tapni **Dodeli račun**. Potem se prenosi z glavnega računa na kartico ne štejejo dvakrat. Pred tem izvozi varnostno kopijo.
+- **Več izpiskov naenkrat:** v Uvozu jih označiš več hkrati (npr. vseh 12 mesecev). Berejo se drug za drugim, poročilo pokaže vrstico za vsak izpisek, uvozijo se vsi naenkrat.
+- **Izbira računa:** če izpisek nima IBAN-a v glavi, aplikacija vpraša, kateri račun je to (ponudi račune, na katere nakazuješ, ali vpišeš IBAN). Lahko mu daš ime, npr. »Kartica«.
+- **Manjkajoči izpiski:** Uvoz pokaže, za katere mesece posameznega računa še nimaš izpiska (pri kartici od prvega meseca, ko si nanjo nakazal denar). Tekoči mesec se ne šteje.
+- **Prilepi izpisek (iz bližnjice):** izpisek iz Bank@Net pošlješ v Porabo brez shranjevanja v Datoteke (glej spodaj).
+- **Zanesljivost na iPhonu:** aplikacija se ne naloži znova sredi uvoza (nova verzija počaka do konca), shramba se ponovno odpre, če jo iOS zapre, ob odprti tipkovnici se spodnji meni skrije, v Nastavitvah je stanje trajne shrambe, zasedenost in gumb **Preveri posodobitev**.
+- **Opozorilo v Safariju:** če Porabo odpreš v Safariju namesto z začetnega zaslona, te opozori – podatki v Safariju so ločeni od aplikacije.
+
+### Bližnjica »V Porabo« (enkratna nastavitev)
+
+Imena v aplikaciji Bližnjice so lahko v angleščini – zato so v oklepajih.
+
+1. Bližnjice (Shortcuts) → **+** → ime »V Porabo«.
+2. ⓘ → **Pokaži na listu za deljenje** (Show in Share Sheet), vnos samo **PDF**.
+3. Dodaj **Kodiraj z Base64** (Base64 Encode), prelomi vrstic: **Brez** (Line Breaks: None).
+4. Dodaj **Kopiraj v odložišče** (Copy to Clipboard) in vklopi **Samo lokalno** (Local Only), če je na voljo.
+5. Dodaj **Pokaži obvestilo** (Show Notification): »Izpisek kopiran – odpri Porabo.«
+
+**Uporaba:** Bank@Net → izpisek → **Deli** → **V Porabo** → odpri Porabo → **Uvoz** → **Prilepi izpisek**. iPhone vpraša za dovoljenje – tapni **Prilepi**.
+Izpisek gre samo skozi odložišče telefona; aplikacija ne shrani ne besedila iz odložišča ne PDF-ja, le transakcije, ko potrdiš uvoz.
+
+### Safari ali aplikacija na začetnem zaslonu
+
+Aplikacija na začetnem zaslonu in ista stran v Safariju imata **ločene podatke**. Izpiske uvažaj samo v aplikaciji na začetnem zaslonu.
+Podatki so samo v tem telefonu: **preden aplikacijo izbrišeš ali jo znova dodaš na začetni zaslon, izvozi varnostno kopijo** (Nastavitve → Varnostna kopija). Nova namestitev je prazna – nato tapni **Obnovi iz kopije**.
+Če Nastavitve kažejo »Trajna shramba: ni potrjena«, redno izvažaj kopijo.
+
+### Po posodobitvi na 2.5
+
+1. Odpri aplikacijo z internetom – posodobi se sama (ali tapni **Nastavitve → Preveri posodobitev**).
+2. Izvozi varnostno kopijo.
+3. **Nastavitve → Računi → Izpiski brez računa:** dodeli stare izpiske kartice računu kartice.
+4. V **Uvoz → Manjkajoči izpiski** preveri, kateri meseci še manjkajo, in jih uvozi (lahko več naenkrat).
+
 ## Novo v 2.4
 
 - **Več računov:** uvoziš lahko tudi izpiske kartice ali drugega računa v isti obliki. Prenosi med tvojimi računi (npr. »PRENOS NA KARTICO«) se izločijo iz porabe, ko je uvožen izpisek obeh strani za tisti mesec – nakupi s kartice pa štejejo. Imena računov urediš v Nastavitvah → Računi.
@@ -36,7 +73,7 @@ Prva objava, nastavitev GitHub Pages in namestitev na začetni zaslon gredo enak
 
 ## Uporaba
 
-1. **Uvoz:** izpisek iz Bank@Net/mBank@Net shrani v Datoteke, v zavihku **Uvoz** tapni **Izberi izpisek (PDF)**.
+1. **Uvoz:** izpiske iz Bank@Net/mBank@Net shrani v Datoteke, v zavihku **Uvoz** tapni **Izberi izpisek (PDF)** in označi enega ali več. Ali pa uporabi bližnjico in **Prilepi izpisek**.
    - Aplikacija preveri, da se izide **začetno stanje + promet = končno stanje** in da se tekoče stanje ujema v vsaki vrstici. Če se ne, izpiska ne uvozi.
    - Že uvožene transakcije (isti ID transakcije) preskoči, zato ponovni uvoz istega izpiska ne podvoji ničesar.
    - Vsak uvoz lahko pod **Uvoženi izpiski** razveljaviš.
@@ -66,9 +103,10 @@ Izvozi zamaskirano postavitev in jo pošlji Claudu, da posodobi razčlenjevalnik
 | Datoteka | Namen |
 |---|---|
 | `index.html`, `app.js`, `style.css` | aplikacija |
-| `parser.js` | razčlenjevalnik izpiska OTP banke |
+| `parser.js` | razčlenjevalnik izpiska OTP banke (transakcijski račun in kartica) |
+| `uvoz.js` | uvoz več izpiskov, odložišče, IBAN, podvojene transakcije |
 | `categorize.js` | kategorije in pravila |
-| `insights.js` | limiti, ponavljajoči stroški, prejemniki, delitve, trendi, izvoz za Claude |
+| `insights.js` | limiti, ponavljajoči stroški, prejemniki, delitve, trendi, manjkajoči izpiski, izvoz za Claude |
 | `db.js` | shranjevanje v IndexedDB na telefonu |
 | `layout.js`, `pdfload.js` | branje PDF-ja |
 | `analiza.html`, `analiza.js` | orodje za analizo postavitve |

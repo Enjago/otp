@@ -34,9 +34,32 @@ function fnv1a(str) {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
+const RE_IBAN_IN_TEXT = /\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,3})?)\b/;
+const MONTHS = ['januar', 'februar', 'mar', 'april', 'maj', 'junij', 'julij', 'avgust', 'september', 'oktober', 'november', 'december'];
+const lastDayOf = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+// Bančni stroški (provizije, nadomestila …) – vse ostalo, kar banka knjiži kot »OTP BANKA D.D.«, je nakup s kartico.
+const RE_FEE = /PROVIZIJ|NADOMESTIL|STROSK|OBREST|VODENJ|CLANARIN|OPOMIN|\bTAKS[AEO]?\b|POSTNIN|KREDIT|ANUITET|\bPAKET|\bSMS\b|VZDRZEVAN|IZVRSB|ZAMUDN|OBRACUN|TECAJN/;
+export function isBankFee(opis) {
+  const u = String(opis || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Z0-9]+/g, ' ');
+  return RE_FEE.test(u);
+}
+
+// Meja »nad tabelo«: povzetek (Začetno/Končno stanje) ali glava tabele na prvi strani.
+function headerLimit(p1) {
+  for (const ln of p1) {
+    const nt = norm(lineText(ln.items));
+    if ((nt.includes('zacetno stanje') && nt.includes('koncno stanje')) || (/\bbreme\b/.test(nt) && /\bdobro\b/.test(nt) && /\bopis\b/.test(nt))) return ln.y;
+  }
+  return Infinity;
+}
+
 function readMeta(lines) {
   const meta = { stmtNo: '', stmtDate: '', periodFrom: '', periodTo: '', iban: '', holder: '' };
   const p1 = lines.filter((l) => l.p === 1);
+  const limit = headerLimit(p1);
+  const ibans = { obdobje: [], st: [], iban: [] };
+  let monthPeriod = null;
   for (const ln of p1) {
     const its = ln.items;
     const text = lineText(its);
@@ -45,15 +68,34 @@ function readMeta(lines) {
     if (d && !meta.stmtDate) meta.stmtDate = isoDate(d[1]);
     const n = /(?:^|\s)(\S+)\s+izpiska:\s*(\d+)(?![\d.])/.exec(nt);
     if (n && n[1] !== 'datum' && !meta.stmtNo) meta.stmtNo = n[2];
-    const m = /OBDOBJE OD\s+(\d{1,2})\.(\d{1,2})\.?(\d{4})?\s*-\s*(\d{1,2})\.(\d{1,2})\.(\d{4})/i.exec(text);
-    if (m) {
+    const m = /OBDOBJE OD\s+(\d{1,2})\.(\d{1,2})\.?(\d{4})?\s*(?:-|–|—|\bDO\b)\s*(\d{1,2})\.(\d{1,2})\.(\d{4})/i.exec(text);
+    if (m && !meta.periodFrom) {
       const y2 = +m[6];
       const y1 = m[3] ? +m[3] : (+m[2] > +m[5] ? y2 - 1 : y2);
       meta.periodFrom = `${y1}-${pad(m[2])}-${pad(m[1])}`;
       meta.periodTo = `${y2}-${pad(m[5])}-${pad(m[4])}`;
-      const ib = /\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,3})?)\b/.exec(text);
-      if (ib) meta.iban = ib[1].replace(/\s/g, '');
     }
+    // IBAN: vrstica z »OBDOBJE« (glavni račun), sicer »ŠT.« (izpisek kartice) ali »IBAN« nad povzetkom/tabelo.
+    const ib = RE_IBAN_IN_TEXT.exec(text);
+    const v = ib ? ib[1].replace(/\s/g, '') : '';
+    if (v && /\bobdobje\b/.test(nt)) ibans.obdobje.push(v);
+    if (ln.y >= limit) continue;
+    if (v && !/\bobdobje\b/.test(nt)) {
+      if (/(?:^|\s)(?:st|stev)\.(?:\s|$)/.test(nt)) ibans.st.push(v);
+      else if (/\biban\b/.test(nt)) ibans.iban.push(v);
+    }
+    // Izpisek kartice: »… ZA NOVEMBER 2026« (mesec z velikimi črkami).
+    if (!monthPeriod) {
+      const zm = /(?:^|\s)za\s+(?:mesec\s+)?([a-z]+)\s+(\d{4})(?!\d)/.exec(nt);
+      const mi = zm ? MONTHS.findIndex((x) => zm[1].startsWith(x)) : -1;
+      if (mi >= 0 && +zm[2] > 1990) monthPeriod = { y: +zm[2], m: mi + 1 };
+    }
+  }
+  const pick = (a) => (new Set(a).size === 1 ? a[0] : '');
+  meta.iban = ibans.obdobje[0] || ibans.st[0] || pick(ibans.iban);
+  if (!meta.periodFrom && monthPeriod) {
+    meta.periodFrom = `${monthPeriod.y}-${pad(monthPeriod.m)}-01`;
+    meta.periodTo = `${monthPeriod.y}-${pad(monthPeriod.m)}-${pad(lastDayOf(monthPeriod.y, monthPeriod.m))}`;
   }
   // Imetnik: največja pisava v glavi prve strani (levo zgoraj).
   const big = p1.flatMap((l) => l.items).filter((it) => it.fs >= 10.5 && it.x < 250 && it.y < 260).sort((a, b) => a.y - b.y);
@@ -244,6 +286,8 @@ export function parseStatement({ pages, items }) {
   const transactions = txs.map((t, i) => {
     const info = interpretPayer(t.payer, holder);
     const opis = t.opis.join(' ').replace(/\s+/g, ' ').trim();
+    // Izpisek kartice: nakupe banka knjiži z nasprotno stranko »OTP BANKA D.D.«, trgovec je v opisu.
+    if (info.kind === 'banka' && opis && !isBankFee(opis)) info.kind = 'kartica';
     const amount = (t.dobro ?? 0) - (t.breme ?? 0);
     const display = info.kind === 'kartica' || info.own ? (opis || 'Lasten prenos') : (info.name || opis);
     if (t.breme === null && t.dobro === null) warnings.push(`Transakcija ${i + 1} (${t.date}) nima zneska.`);
@@ -299,6 +343,16 @@ export function parseStatement({ pages, items }) {
     if (totals.debit !== summary.debit) warnings.push(`Vsota bremenitev ${fmt(totals.debit)} se razlikuje od povzetka ${fmt(summary.debit)}.`);
     if (totals.credit !== summary.credit) warnings.push(`Vsota dobropisov ${fmt(totals.credit)} se razlikuje od povzetka ${fmt(summary.credit)}.`);
     if (rowMismatches.length) warnings.push(`Tekoče stanje se ne ujema v ${rowMismatches.length} vrsticah.`);
+  }
+  if (!meta.periodFrom && transactions.length) {
+    const ms = [...new Set(transactions.map((t) => t.month))].filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m)).sort();
+    if (ms.length) {
+      const [y, mo] = ms.at(-1).split('-').map(Number);
+      meta.periodFrom = `${ms[0]}-01`;
+      meta.periodTo = `${ms.at(-1)}-${pad(lastDayOf(y, mo))}`;
+      meta.periodGuessed = true;
+      warnings.push('Obdobje ni v glavi izpiska – ocenjeno iz datumov transakcij.');
+    }
   }
   if (!meta.iban) warnings.push('Ne najdem številke računa (IBAN) v naslovu izpiska.');
 

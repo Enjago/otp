@@ -6,11 +6,13 @@ import {
   buildMonthIndex, monthStats as calcMonth, merchants, detectRecurring, groupKey, displayName,
   parts, claudeExport, parseClaudeRules, addMonths,
   PERIODS, periodRange, periodAnalysis, topTransactions, merchantsInCategory, periodInsights,
-  markInternal, ownTargets, quickGroups,
+  markInternal, ownTargets, quickGroups, missingMonths,
 } from './insights.js';
+import { decodePdfBase64, isIban, normIban, analyzeImport, fixCardRows, periodFromTx } from './uvoz.js';
 import * as db from './db.js';
 
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
+const DATA_VERSION = 3; // 3: nakupi s kartico prek »OTP BANKA« niso več bančni stroški
 const TITLES = { pregled: 'Pregled', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
 const BACKUP_DAYS = 30;
 const PROTECTED_CATS = new Set(['prenosi', 'banka', 'osebe']);
@@ -36,6 +38,7 @@ const S = {
   editLimits: false,
   showHidden: false,
   claudeAll: false,
+  assign: null, // izbira pri dodeljevanju starih izpiskov računu
 };
 
 // ---------- pomožne funkcije ----------
@@ -119,40 +122,106 @@ const nameOf = (t) => displayName(t, aliases());
 const tagsAll = () => [...new Set(S.tx.flatMap((t) => t.tags || []))].sort((a, b) => a.localeCompare(b, 'sl'));
 
 let IDX = null;
+let MAIN; // glavni račun (največ transakcij), izračunan ob izrisu
 const index = () => (IDX ||= buildMonthIndex(S.tx));
 const monthStats = (ym) => calcMonth(index(), ym, S.catMap);
 const recurring = () => detectRecurring(S.tx, { catMap: S.catMap, aliases: aliases(), latestMonth: months().at(-1), hidden: S.meta.recHidden || [] });
 
 // Označi prenose med lastnimi računi in znova razvrsti; vrne spremenjene transakcije.
 function recategorize() {
+  MAIN = undefined;
   const a = markInternal(S.tx, S.batches);
   const b = applyRules(S.tx, allRules(S.rules));
   return [...new Set([...a, ...b])];
 }
 
-// Imena računov (prvi uvoženi je »Glavni račun«).
+// Glavni račun je tisti z največ transakcijami.
+function mainAccount() {
+  if (MAIN !== undefined) return MAIN;
+  const counts = {};
+  for (const t of S.tx) if (t.account) counts[t.account] = (counts[t.account] || 0) + 1;
+  MAIN = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+  return MAIN;
+}
+
+// Imena računov (uporabnikovo ime, sicer »Glavni račun« ali končnica IBAN-a).
 function accountName(iban) {
-  if (!iban) return 'Račun';
+  if (!iban) return 'Brez računa';
   const named = S.meta.accounts?.[iban];
   if (named) return named;
-  const first = [...S.batches].sort((x, y) => x.created.localeCompare(y.created))[0];
-  return first && first.account === iban ? 'Glavni račun' : `Račun ••••${iban.slice(-4)}`;
+  return iban === mainAccount() ? 'Glavni račun' : `Račun ••••${iban.slice(-4)}`;
 }
-const accountsList = () => [...new Set(S.batches.map((b) => b.account).filter(Boolean))];
+const accountsList = () => {
+  const accs = [...new Set(S.batches.map((b) => b.account).filter(Boolean))];
+  const main = mainAccount();
+  return accs.sort((a, b) => (b === main) - (a === main));
+};
 
 async function saveMeta(k, v) {
   S.meta[k] = v;
   await db.setMeta(k, v);
 }
 
+// ---------- platforma (iPhone, aplikacija na začetnem zaslonu) ----------
+const standalone = () => !!(window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true);
+const UPDATE_EVERY = 6 * 3600 * 1000;
+let busy = 0; // branje, uvoz, dodeljevanje računa – med tem se aplikacija ne sme znova naložiti
+let reloadWanted = false;
+let swReg = null;
+let lastUpdateCheck = Date.now();
+
+async function whileBusy(fn) {
+  busy++;
+  try {
+    return await fn();
+  } finally {
+    busy--;
+    setTimeout(maybeReload, 0);
+  }
+}
+const pendingImport = () => !!(S.pending && !S.pending.error);
+const idle = () => !busy && !pendingImport() && !$('#txdlg')?.open;
+function maybeReload() {
+  if (reloadWanted && idle()) {
+    reloadWanted = false;
+    location.reload();
+  }
+}
+
+function platformHooks() {
+  $('#txdlg').addEventListener('close', () => setTimeout(maybeReload, 300));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      if (swReg && Date.now() - lastUpdateCheck > UPDATE_EVERY) {
+        lastUpdateCheck = Date.now();
+        swReg.update().catch(() => {});
+      }
+    } else maybeReload();
+  });
+  window.addEventListener('pagehide', () => {
+    if (!busy) db.closeDb();
+  });
+  // Tipkovnica: spodnji meni skrijemo samo, ko je polje v fokusu in je tipkovnica res odprta.
+  const kbd = () => {
+    const a = document.activeElement;
+    const typing = !!a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|range|color)$/i.test(a.type)));
+    const vv = window.visualViewport;
+    document.body.classList.toggle('kbd', typing && !!vv && vv.height < window.innerHeight - 150);
+  };
+  window.visualViewport?.addEventListener('resize', kbd);
+  document.addEventListener('focusin', kbd);
+  document.addEventListener('focusout', () => setTimeout(kbd, 60));
+}
+
 // ---------- zagon ----------
 async function init() {
   registerSW();
+  platformHooks();
   document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
   $('#pdfpick').addEventListener('change', (e) => {
-    const f = e.target.files?.[0];
+    const files = [...(e.target.files || [])]; // kopija, preden izbiro ponastavimo
     e.target.value = '';
-    if (f) pickStatement(f);
+    if (files.length) pickStatements(files);
   });
   $('#jsonpick').addEventListener('change', (e) => {
     const f = e.target.files?.[0];
@@ -177,12 +246,26 @@ async function init() {
     S.batches = batches;
     S.meta = Object.fromEntries(meta.map((m) => [m.k, m.v]));
     if ((S.meta.catsVersion || 1) < CATS_VERSION) await migrateCats();
+    if ((S.meta.dataVersion || 0) < DATA_VERSION) await migrateData();
   } catch (err) {
-    $('#main').replaceChildren(h('p', { class: 'card error' }, `Shramba ni dostopna: ${err?.message || err}`));
+    $('#main').replaceChildren(h('div', { class: 'card error' },
+      h('p', {}, `Shramba ni dostopna: ${err?.message || err}`),
+      h('button', { class: 'btn', type: 'button', onclick: () => { db.closeDb(); location.reload(); } }, 'Poskusi znova'),
+    ));
     return;
   }
+  if (standalone()) navigator.storage?.persist?.().catch(() => {});
   S.month = months().at(-1) || null;
   go('pregled');
+}
+
+// Enkraten popravek shranjenih podatkov: nakupi s kartico, knjiženi prek »OTP BANKA D.D.«, dobijo trgovca iz opisa.
+// Vse v eni transakciji skupaj z dataVersion; ID-ji in računi ostanejo.
+async function migrateData() {
+  const fixed = fixCardRows(S.tx);
+  const changed = recategorize();
+  await db.commit([{ store: 'tx', put: [...new Set([...fixed, ...changed])] }, { store: 'meta', put: [{ k: 'dataVersion', v: DATA_VERSION }] }]);
+  S.meta.dataVersion = DATA_VERSION;
 }
 
 // Nove privzete kategorije (npr. »Med osebami (Flik)«) dodamo obstoječim uporabnikom in znova razvrstimo.
@@ -198,16 +281,34 @@ async function migrateCats() {
   S.meta.catsVersion = CATS_VERSION;
 }
 
+// Nova verzija: znova naložimo samo, ko uporabnik ne uvaža in nima odprtega okna – sicer po koncu.
 function registerSW() {
   if (!('serviceWorker' in navigator)) return;
   const hadController = !!navigator.serviceWorker.controller;
+  let seen = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadController && !registerSW.reloaded) {
-      registerSW.reloaded = true;
-      location.reload();
+    if (!hadController || seen) return;
+    seen = true;
+    if (idle()) location.reload();
+    else {
+      reloadWanted = true;
+      toast('Nova verzija je pripravljena – naložim jo po uvozu.');
     }
   });
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.register('./sw.js').then((r) => { swReg = r; }).catch(() => {});
+}
+
+async function checkUpdate() {
+  if (navigator.onLine === false) return toast('Brez povezave – poskusi kasneje.');
+  const reg = swReg || (await navigator.serviceWorker?.getRegistration?.().catch(() => null));
+  if (!reg) return toast('Preverjanje posodobitev tukaj ni na voljo.');
+  try {
+    await reg.update();
+  } catch {
+    return toast('Brez povezave – poskusi kasneje.');
+  }
+  lastUpdateCheck = Date.now();
+  toast(reg.installing || reg.waiting ? 'Nalagam novo verzijo …' : `Imaš najnovejšo verzijo (${VERSION}).`);
 }
 
 function go(view) {
@@ -222,7 +323,13 @@ function go(view) {
 
 function render() {
   IDX = null;
+  MAIN = undefined;
   ({ pregled: renderPregled, transakcije: renderTx, nacrt: renderNacrt, uvoz: renderUvoz, nastavitve: renderNastavitve })[S.view]();
+  laterReload();
+}
+// Čakajoča nova verzija: naložimo jo malo po izrisu (da se obvestilo še vidi), če je aplikacija takrat prosta.
+function laterReload() {
+  if (reloadWanted) setTimeout(maybeReload, 1500);
 }
 
 function needsBackup() {
@@ -251,6 +358,21 @@ function backupBanner() {
   return h('div', { class: 'banner' },
     h('p', {}, h('strong', {}, why), ' Podatki so samo na tem telefonu.'),
     h('button', { class: 'btn small', type: 'button', onclick: () => exportBackup() }, 'Izvozi kopijo'),
+  );
+}
+
+// Odprto v Safariju (ne kot aplikacija na začetnem zaslonu): podatki so ločeni in jih Safari lahko izbriše.
+function installHint() {
+  if (standalone()) return null;
+  try {
+    if (sessionStorage.getItem('poraba.installhint') === 'skrij') return null;
+  } catch { /* zasebno brskanje */ }
+  return h('div', { class: 'installhint', role: 'note' },
+    h('p', {}, h('strong', {}, 'Odprto v Safariju, ne kot aplikacija. '), 'Podatki tukaj so ločeni od aplikacije na začetnem zaslonu in jih Safari lahko izbriše. Namesti: ••• → Deli → Dodaj na začetni zaslon → vklopi »Odpri kot spletno aplikacijo« → Dodaj. Izpiske uvažaj samo v aplikaciji.'),
+    h('button', { class: 'linkbtn small', type: 'button', onclick: () => {
+      try { sessionStorage.setItem('poraba.installhint', 'skrij'); } catch { /* ni pomembno */ }
+      render();
+    } }, 'Skrij'),
   );
 }
 
@@ -361,7 +483,7 @@ function modeSeg() {
 function renderPregled() {
   const root = $('#view-pregled');
   if (!S.tx.length) {
-    mount(root, empty('Še ni podatkov', 'Uvozi prvi mesečni izpisek iz Bank@Net (PDF). Prebere se samo na tem telefonu.', importBtn()));
+    mount(root, installHint(), empty('Še ni podatkov', 'Uvozi prvi mesečni izpisek iz Bank@Net (PDF). Prebere se samo na tem telefonu.', importBtn()));
     return;
   }
   if (S.pMode === 'obdobje') return renderPeriod(root);
@@ -408,6 +530,7 @@ function renderPregled() {
   ) : null;
 
   mount(root,
+    installHint(),
     backupBanner(),
     modeSeg(),
     monthBar(renderPregled),
@@ -512,6 +635,7 @@ function renderPeriod(root) {
   const topTx = topTransactions(S.tx, range, S.catMap, 8);
   const lastNet = pa.months.filter((x) => x.has).at(-1);
   mount(root,
+    installHint(),
     backupBanner(),
     modeSeg(),
     chips,
@@ -1132,133 +1256,362 @@ function renderNacrt() {
 }
 
 // ---------- UVOZ ----------
+const izpiskov = (n) => `${n} ${plural(n, 'izpisek', 'izpiska', 'izpiski', 'izpiskov')}`;
+const izpiskeAcc = (n) => `${n} ${plural(n, 'izpisek', 'izpiska', 'izpiske', 'izpiskov')}`;
+const check = (state, text, extra = null) => h('li', { class: `chk ${state}` },
+  h('span', { class: 'chk-icon', 'aria-hidden': 'true' }, { ok: '✓', warn: '!', err: '✗' }[state]),
+  h('span', {}, text, extra ? h('span', { class: 'muted small block' }, extra) : null));
+const IBAN_WARN = 'Ne najdem številke računa (IBAN) v naslovu izpiska.';
+
+// Obdobje izpiska: cel mesec kot »november 2026«, sicer datumi; ocenjeno obdobje je označeno.
+function periodLabel(from, to, guessed = false) {
+  if (!from) return 'obdobje neznano';
+  const full = from.slice(8) === '01' && from.slice(0, 7) === (to || '').slice(0, 7) && periodFromTx([{ month: to.slice(0, 7) }])?.periodTo === to;
+  return `${full ? monthName(from.slice(0, 7)) : `${fmtDate(from)} – ${fmtDate(to)}`}${guessed ? ' (ocena)' : ''}`;
+}
+const accLabel = (acc) => (acc ? accountName(acc) : 'Račun ?');
+const GEN = ['januarja', 'februarja', 'marca', 'aprila', 'maja', 'junija', 'julija', 'avgusta', 'septembra', 'oktobra', 'novembra', 'decembra'];
+const monthGen = (ym) => `${GEN[+ym.slice(5, 7) - 1]} ${ym.slice(0, 4)}`; // »od oktobra 2026«
+
 function renderUvoz() {
   const root = $('#view-uvoz');
   const p = S.pending;
+  const reading = p?.status === 'reading';
   mount(root,
+    installHint(),
     h('div', { class: 'card' },
       h('h2', {}, 'Uvoz izpiska'),
-      h('p', { class: 'muted' }, 'Mesečni izpisek iz Bank@Net/mBank@Net shrani v Datoteke in ga izberi tukaj. Prebere se samo na tem telefonu.'),
-      h('button', { class: 'btn primary block', type: 'button', onclick: () => $('#pdfpick').click() }, 'Izberi izpisek (PDF)'),
+      h('p', { class: 'muted' }, 'Mesečne izpiske iz Bank@Net/mBank@Net shrani v Datoteke in jih izberi tukaj – lahko več naenkrat. Preberejo se samo na tem telefonu.'),
+      h('div', { class: 'stack' },
+        h('button', { class: 'btn primary block', type: 'button', disabled: reading || null, onclick: () => $('#pdfpick').click() }, 'Izberi izpisek (PDF)'),
+        h('button', { class: 'btn block', type: 'button', disabled: reading || null, onclick: pasteStatement }, 'Prilepi izpisek (iz bližnjice)'),
+      ),
+      shortcutHelp(),
     ),
-    p?.status === 'reading' ? h('p', { class: 'card' }, 'Berem izpisek …') : null,
-    p?.error ? h('div', { class: 'card error' }, h('strong', {}, 'Izpiska ni bilo mogoče prebrati. '), p.error) : null,
-    p?.res ? importReport(p) : null,
+    reading ? h('p', { class: 'card', role: 'status' }, p.n > 1 ? `Berem izpisek ${p.i}/${p.n} …` : 'Berem izpisek …') : null,
+    p?.error ? h('div', { class: 'card error' }, h('strong', {}, p.paste ? 'Izpiska ni bilo mogoče prilepiti. ' : 'Izpiska ni bilo mogoče prebrati. '), p.error) : null,
+    p?.an ? (p.an.items.length === 1 ? importReport(p) : multiReport(p)) : null,
+    missingCard(),
     batchList(),
     h('p', { class: 'muted small center' }, 'Izpisek se ne prebere pravilno? ', h('a', { href: 'analiza.html' }, 'Orodje za analizo postavitve')),
   );
+  laterReload();
 }
 
-async function pickStatement(file) {
-  S.pending = { status: 'reading' };
-  renderUvoz();
-  try {
-    const layout = await readPdf(file);
-    const res = parseStatement(layout);
-    const have = new Set(S.tx.map((t) => t.id));
-    const fresh = res.transactions.filter((t) => !have.has(t.id));
-    const overlap = S.batches.filter((b) => b.account === res.meta.iban && b.periodFrom && res.meta.periodFrom && b.periodFrom <= res.meta.periodTo && res.meta.periodFrom <= b.periodTo);
-    const freshIds = new Set(fresh.map((t) => t.id));
-    const sim = [...S.tx.map((t) => ({ ...t })), ...fresh.map((t) => ({ ...t }))];
-    markInternal(sim, [...S.batches, { account: res.meta.iban, periodFrom: res.meta.periodFrom, periodTo: res.meta.periodTo }]);
-    applyRules(sim, allRules(S.rules));
-    const simFresh = sim.filter((t) => freshIds.has(t.id));
-    const internalNew = sim.filter((t) => t.internal && (freshIds.has(t.id) || !S.tx.find((o) => o.id === t.id)?.internal)).length;
-    S.pending = {
-      res, fresh, dup: res.transactions.length - fresh.length, overlap,
-      autoCat: simFresh.filter((t) => t.cat).length,
-      newAccount: !!res.meta.iban && !accountsList().includes(res.meta.iban),
-      internalNew,
-    };
-  } catch (err) {
-    S.pending = { error: err?.message || String(err) };
-  }
-  renderUvoz();
-}
-
-function importReport(p) {
-  const { res, fresh, dup, overlap } = p;
-  const m = res.meta;
-  const sm = res.summary;
-  const check = (state, text) => h('li', { class: `chk ${state}` }, h('span', { class: 'chk-icon', 'aria-hidden': 'true' }, { ok: '✓', warn: '!', err: '✗' }[state]), h('span', {}, text));
-  const checks = [];
-  for (const e of res.errors) checks.push(check('err', e));
-  if (res.ok) checks.push(check('ok', `Stanje se izide: ${money(sm.opening)} + promet ${signed(res.totals.net)} = ${money(sm.closing)}.`));
-  if (sm && !res.rowMismatches.length && res.transactions.length) checks.push(check('ok', `Tekoče stanje se ujema v vseh ${res.transactions.length} vrsticah.`));
-  for (const w of res.warnings) checks.push(check('warn', w));
-  if (overlap.length) checks.push(check('warn', `Obdobje se prekriva z že uvoženim izpiskom${overlap[0].stmtNo ? ` št. ${overlap[0].stmtNo}` : ''}. Že uvožene transakcije bodo preskočene.`));
-  if (dup) checks.push(check(fresh.length ? 'warn' : 'err', fresh.length ? `${dup} transakcij je že uvoženih – preskočim jih.` : 'Ta izpisek je že v celoti uvožen.'));
-  if (p.internalNew) checks.push(check('ok', `${txWord(p.internalNew)} je prenosov med tvojimi računi – ne štejejo v porabo, da nič ni šteto dvakrat.`));
-  const canImport = res.ok && fresh.length > 0;
-  const row = (label, val) => h('div', { class: 'dl' }, h('dt', {}, label), h('dd', {}, val));
-  return h('div', { class: 'card report' },
-    h('h3', {}, `Izpisek${m.stmtNo ? ` št. ${m.stmtNo}` : ''} · ${res.bank}`),
-    h('dl', {},
-      row('Obdobje', m.periodFrom ? `${fmtDate(m.periodFrom)} – ${fmtDate(m.periodTo)}` : '—'),
-      row('Račun', p.newAccount && accountsList().length ? `${maskIban(m.iban)} · nov račun` : `${maskIban(m.iban)}${accountsList().includes(m.iban) ? ` · ${accountName(m.iban)}` : ''}`),
-      row('Transakcij', `${res.transactions.length} (novih ${fresh.length})`),
-      sm ? row('Začetno stanje', money(sm.opening)) : null,
-      sm ? row('Bremenitve / dobropisi', `${money(sm.debit)} / ${money(sm.credit)}`) : null,
-      sm ? row('Končno stanje', money(sm.closing)) : null,
-      canImport ? row('Samodejno razvrščenih', `${p.autoCat} od ${fresh.length}`) : null,
+function shortcutHelp() {
+  return h('details', { class: 'more shortcut' },
+    h('summary', {}, 'Kako nastavim bližnjico?'),
+    h('p', { class: 'muted small' }, 'Z bližnjico izpisek iz Bank@Net pošlješ v Porabo brez shranjevanja v Datoteke. Nastaviš jo enkrat:'),
+    h('ol', { class: 'steps small' },
+      h('li', {}, 'Bližnjice (Shortcuts) → + → ime »V Porabo«.'),
+      h('li', {}, 'ⓘ → »Pokaži na listu za deljenje« (Show in Share Sheet), vnos samo PDF.'),
+      h('li', {}, 'Dodaj »Kodiraj z Base64« (Base64 Encode), prelomi vrstic: Brez (Line Breaks: None).'),
+      h('li', {}, 'Dodaj »Kopiraj v odložišče« (Copy to Clipboard) in vklopi »Samo lokalno« (Local Only), če je na voljo.'),
+      h('li', {}, 'Dodaj »Pokaži obvestilo« (Show Notification): »Izpisek kopiran – odpri Porabo.«'),
     ),
-    h('ul', { class: 'checks' }, checks),
-    res.rowMismatches.length ? h('details', { class: 'more' }, h('summary', {}, 'Vrstice, kjer se stanje ne ujema'),
-      h('ul', { class: 'small' }, res.rowMismatches.slice(0, 15).map((r) => h('li', {}, `${fmtDate(r.date)} ${r.display}: pričakovano ${money(r.expected)}, na izpisku ${money(r.actual)}`)))) : null,
-    !res.ok ? h('p', { class: 'small' }, 'Izpiska ne uvozim, da se v podatke ne prikradejo napake. Če je banka spremenila obliko, v ', h('a', { href: 'analiza.html' }, 'orodju za analizo'), ' izvozi postavitev in jo pošlji v pogovor s Claudom.') : null,
-    h('div', { class: 'sheet-actions' },
-      h('button', { class: 'btn', type: 'button', onclick: () => { S.pending = null; renderUvoz(); } }, 'Prekliči'),
-      h('button', { class: 'btn primary', type: 'button', disabled: canImport ? null : true, onclick: confirmImport }, canImport ? `Uvozi ${txWord(fresh.length)}` : 'Uvoz ni mogoč'),
-    ),
+    h('p', { class: 'small' }, h('strong', {}, 'Uporaba: '), 'Bank@Net → izpisek → Deli → V Porabo → odpri Porabo → Uvoz → Prilepi izpisek. iPhone vpraša za dovoljenje – tapni »Prilepi«.'),
+    h('p', { class: 'muted small' }, 'Izpisek gre samo skozi odložišče tega telefona; aplikacija ga ne shrani, shrani le transakcije, ko potrdiš uvoz.'),
   );
 }
 
-async function confirmImport() {
-  const { res, fresh, dup } = S.pending;
-  const now = new Date().toISOString();
-  const id = `b:${Date.now()}`;
-  for (const t of fresh) {
-    t.batch = id;
-    t.imported = now;
-    t.manualCat = null;
+// Prilepi izpisek iz odložišča (bližnjica ga kodira v Base64). readText mora biti prvi await, sicer iOS zavrne dostop.
+async function pasteStatement() {
+  if (S.pending?.status === 'reading') return;
+  const fail = (msg) => {
+    S.pending = { error: msg, paste: true };
+    renderUvoz();
+  };
+  if (!navigator.clipboard?.readText) return fail('Odložišča ni mogoče brati – uporabi »Izberi izpisek«.');
+  let text;
+  try {
+    text = await navigator.clipboard.readText();
+  } catch (err) {
+    return fail(err?.name === 'NotAllowedError' ? 'Dostop do odložišča ni dovoljen – tapni »Prilepi«, ko ga iPhone ponudi.' : 'Odložišča ni mogoče brati – uporabi »Izberi izpisek«.');
   }
-  const m = res.meta;
-  const batch = { id, created: now, account: m.iban, stmtNo: m.stmtNo, stmtDate: m.stmtDate, periodFrom: m.periodFrom, periodTo: m.periodTo, opening: res.summary.opening, closing: res.summary.closing, count: fresh.length, skipped: dup };
+  let bytes;
+  try {
+    bytes = decodePdfBase64(text);
+  } catch (err) {
+    return fail(err.message);
+  } finally {
+    text = null;
+  }
+  pickStatements([new File([bytes], 'odložišče.pdf', { type: 'application/pdf' })]);
+}
+
+// Prebere izbrane izpiske enega za drugim (nikoli vzporedno) in pripravi poročilo.
+async function pickStatements(files) {
+  if (S.pending?.status === 'reading') return toast('Počakaj – berem izpisek …');
+  const n = files.length;
+  S.pending = { status: 'reading', n, i: 0 };
+  renderUvoz();
+  const items = [];
+  await whileBusy(async () => {
+    for (let i = 0; i < n; i++) {
+      S.pending.i = i + 1;
+      if (n > 1) renderUvoz();
+      try {
+        items.push({ name: files[i].name, res: parseStatement(await readPdf(files[i])) });
+      } catch (err) {
+        items.push({ name: files[i].name, error: err?.message || String(err) });
+      }
+    }
+  });
+  if (n === 1 && items[0].error) S.pending = { error: items[0].error };
+  else {
+    S.pending = { items, orphanAcc: '', accMode: '', ibanText: '', accName: '' };
+    try {
+      analyze();
+    } catch (err) {
+      S.pending = { error: err?.message || String(err) };
+    }
+  }
+  renderUvoz();
+}
+
+// Analiza brez ponovnega branja PDF-jev (podvojene, prekrivanje, prenosi med računi) – znova ob izbiri računa.
+function analyze() {
+  const p = S.pending;
+  p.an = analyzeImport({ items: p.items, orphanAcc: p.orphanAcc, tx: S.tx, batches: S.batches, rules: S.rules });
+}
+
+// Izbira računa za izpiske brez IBAN-a (uvoz) ali za stare izpiske brez računa (Nastavitve → Računi).
+// st: { accMode, ibanText, accName, orphanAcc }; onSelect: ob izbiri v seznamu; onInput: ob vnosu IBAN-a (brez izrisa).
+function accountPicker(st, { onSelect, onInput, label = 'Kateri račun je to?' }) {
+  const accs = accountsList();
+  const targets = ownTargets(S.tx).accounts.filter((a) => !accs.includes(a.iban));
+  const opt = (value, text) => h('option', { value, selected: st.accMode === value ? true : null }, text);
+  const sel = h('select', { class: 'select', 'aria-label': label },
+    opt('', '— izberi račun —'),
+    targets.length ? h('optgroup', { label: 'Računi, na katere nakazuješ' }, targets.map((a) => opt(a.iban, `Račun ••••${a.iban.slice(-4)}${a.label ? ` · ${a.label}` : ''} · ${a.count} ${plural(a.count, 'prenos', 'prenosa', 'prenosi', 'prenosov')}`))) : null,
+    accs.length ? h('optgroup', { label: 'Že uvoženi računi' }, accs.map((iban) => opt(iban, `${accountName(iban)} · ${maskIban(iban)}`))) : null,
+    opt('__new', 'Drug račun (vpišem IBAN)'),
+  );
+  const ibanIn = h('input', { class: 'input', value: st.ibanText || '', placeholder: 'SI56 …', 'aria-label': 'IBAN računa', autocapitalize: 'characters', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false' });
+  const err = h('p', { class: 'small warnt', role: 'alert' }, 'IBAN ni veljaven.');
+  const showErr = (force) => {
+    const v = normIban(ibanIn.value);
+    err.hidden = !v || isIban(v) || (!force && v.length < 15);
+  };
+  showErr(true);
+  ibanIn.addEventListener('input', () => {
+    st.ibanText = ibanIn.value;
+    showErr(false);
+    const v = isIban(ibanIn.value) ? normIban(ibanIn.value) : '';
+    if (v !== st.orphanAcc) {
+      st.orphanAcc = v;
+      onInput?.();
+    }
+  });
+  ibanIn.addEventListener('change', () => showErr(true));
+  sel.addEventListener('change', () => {
+    st.accMode = sel.value;
+    st.orphanAcc = sel.value === '__new' ? (isIban(st.ibanText) ? normIban(st.ibanText) : '') : sel.value;
+    onSelect?.();
+  });
+  const isNew = st.orphanAcc ? !accs.includes(st.orphanAcc) : st.accMode === '__new' || targets.some((a) => a.iban === st.accMode);
+  const nameIn = h('input', { class: 'input', value: st.accName || '', placeholder: 'npr. Kartica', 'aria-label': 'Ime računa', autocomplete: 'off' });
+  nameIn.addEventListener('input', () => { st.accName = nameIn.value; });
+  return h('div', { class: 'accpick' },
+    h('label', { class: 'field' }, h('span', {}, label), sel),
+    st.accMode === '__new' ? h('label', { class: 'field' }, h('span', {}, 'IBAN'), ibanIn, err) : null,
+    st.accMode && isNew ? h('label', { class: 'field' }, h('span', {}, 'Ime računa (neobvezno)'), nameIn) : null,
+  );
+}
+
+// Poročilo za en izpisek (enako kot prej, dodana izbira računa, če IBAN-a ni v glavi).
+function importReport(p) {
+  const body = h('div', { class: 'reportbody' });
+  const a0 = p.an.items[0];
+  const picker = a0.needsAcc && a0.res.ok ? accountPicker(p, { onSelect: () => { analyze(); renderUvoz(); }, onInput: () => { analyze(); build(); } }) : null;
+  const m0 = a0.res.meta;
+  const card = h('div', { class: 'card report' }, h('h3', {}, `Izpisek${m0.stmtNo ? ` št. ${m0.stmtNo}` : ''} · ${a0.res.bank}`), picker, body);
+  function build() {
+    const a = p.an.items[0];
+    const { res, fresh, dup, overlap, legacyDup } = a;
+    const m = res.meta;
+    const sm = res.summary;
+    const checks = [];
+    for (const e of res.errors) checks.push(check('err', e));
+    if (res.ok) checks.push(check('ok', `Stanje se izide: ${money(sm.opening)} + promet ${signed(res.totals.net)} = ${money(sm.closing)}.`));
+    if (sm && !res.rowMismatches.length && res.transactions.length) checks.push(check('ok', `Tekoče stanje se ujema v vseh ${res.transactions.length} vrsticah.`));
+    for (const w of res.warnings) if (!(a.needsAcc && w === IBAN_WARN)) checks.push(check('warn', w));
+    if (overlap.length) checks.push(check('warn', `Obdobje se prekriva z že uvoženim izpiskom${overlap[0].stmtNo ? ` št. ${overlap[0].stmtNo}` : ''}. Že uvožene transakcije bodo preskočene.`));
+    if (legacyDup) checks.push(check(fresh.length ? 'warn' : 'err', 'Ta izpisek je že uvožen brez računa – dodeli ga v Nastavitve → Računi.'));
+    else if (dup) checks.push(check(fresh.length ? 'warn' : 'err', fresh.length ? `${dup} transakcij je že uvoženih – preskočim jih.` : 'Ta izpisek je že v celoti uvožen.'));
+    if (p.an.internalNew) checks.push(check('ok', `${txWord(p.an.internalNew)} je prenosov med tvojimi računi – ne štejejo v porabo, da nič ni šteto dvakrat.`));
+    const needAcc = a.needsAcc && !a.acc && res.ok && fresh.length > 0;
+    const canImport = a.importable;
+    const row = (label, val) => h('div', { class: 'dl' }, h('dt', {}, label), h('dd', {}, val));
+    const accText = !a.acc ? 'ni v glavi izpiska – izberi ga zgoraj'
+      : a.newAccount && accountsList().length ? `${maskIban(a.acc)} · nov račun`
+        : `${maskIban(a.acc)}${accountsList().includes(a.acc) ? ` · ${accountName(a.acc)}` : ''}`;
+    mount(body,
+      h('dl', {},
+        row('Obdobje', m.periodFrom ? `${fmtDate(m.periodFrom)} – ${fmtDate(m.periodTo)}${m.periodGuessed ? ' (ocena iz datumov)' : ''}` : '—'),
+        row('Račun', accText),
+        row('Transakcij', `${res.transactions.length} (novih ${fresh.length})`),
+        sm ? row('Začetno stanje', money(sm.opening)) : null,
+        sm ? row('Bremenitve / dobropisi', `${money(sm.debit)} / ${money(sm.credit)}`) : null,
+        sm ? row('Končno stanje', money(sm.closing)) : null,
+        canImport ? row('Samodejno razvrščenih', `${a.autoCat} od ${fresh.length}`) : null,
+      ),
+      h('ul', { class: 'checks' }, checks),
+      res.rowMismatches.length ? h('details', { class: 'more' }, h('summary', {}, 'Vrstice, kjer se stanje ne ujema'),
+        h('ul', { class: 'small' }, res.rowMismatches.slice(0, 15).map((r) => h('li', {}, `${fmtDate(r.date)} ${r.display}: pričakovano ${money(r.expected)}, na izpisku ${money(r.actual)}`)))) : null,
+      !res.ok ? h('p', { class: 'small' }, 'Izpiska ne uvozim, da se v podatke ne prikradejo napake. Če je banka spremenila obliko, v ', h('a', { href: 'analiza.html' }, 'orodju za analizo'), ' izvozi postavitev in jo pošlji v pogovor s Claudom.') : null,
+      h('div', { class: 'sheet-actions' },
+        h('button', { class: 'btn', type: 'button', onclick: () => { S.pending = null; renderUvoz(); } }, 'Prekliči'),
+        h('button', { class: 'btn primary', type: 'button', disabled: canImport ? null : true, onclick: confirmImport }, canImport ? `Uvozi ${txWord(fresh.length)}` : needAcc ? 'Najprej izberi račun' : 'Uvoz ni mogoč'),
+      ),
+    );
+  }
+  build();
+  return card;
+}
+
+// Poročilo za več izpiskov: ena vrstica na datoteko (ime datoteke samo na zaslonu, nikoli se ne shrani).
+function multiReport(p) {
+  const body = h('div', { class: 'reportbody' });
+  const picker = p.an.needsAcc ? accountPicker(p, { label: 'Kateri račun so izpiski brez IBAN-a?', onSelect: () => { analyze(); renderUvoz(); }, onInput: () => { analyze(); build(); } }) : null;
+  const card = h('div', { class: 'card report' }, h('h3', {}, `Izpiski: ${p.an.items.length}`), picker, body);
+  function build() {
+    const an = p.an;
+    const rows = an.items.map((a) => {
+      if (a.error) return check('err', `${a.name}: ${a.error}`);
+      const m = a.res.meta;
+      const per = periodLabel(m.periodFrom, m.periodTo, m.periodGuessed);
+      if (!a.res.ok) return check('err', `${a.name}: ${a.res.errors[0] || 'izpiska ni mogoče uvoziti.'}`);
+      if (a.needsAcc && !a.acc) return check('warn', `${per} · ni številke računa – izberi račun zgoraj`);
+      const label = `${accLabel(a.acc)} · ${per}`;
+      if (!a.fresh.length) return check('warn', a.legacyDup ? `${label} · že uvožen brez računa – dodeli ga v Nastavitve → Računi.` : `${label} · že uvožen`);
+      const notes = a.res.warnings.filter((w) => !(a.needsAcc && w === IBAN_WARN) && !w.startsWith('Obdobje ni v glavi'));
+      return check('ok', `${label} · ${a.fresh.length} ${plural(a.fresh.length, 'nova', 'novi', 'nove', 'novih')}${a.dup ? ` (${a.dup} že uvoženih)` : ''}`, notes.length ? notes.join(' ') : null);
+    });
+    const k = an.importable.length;
+    const blocked = an.needsAcc && !p.orphanAcc;
+    const can = k > 0 && !blocked;
+    mount(body,
+      h('ul', { class: 'checks' }, rows,
+        can && an.internalNew ? check('ok', `${txWord(an.internalNew)} je prenosov med tvojimi računi – ne štejejo v porabo.`) : null),
+      h('div', { class: 'sheet-actions' },
+        h('button', { class: 'btn', type: 'button', onclick: () => { S.pending = null; renderUvoz(); } }, 'Prekliči'),
+        h('button', { class: 'btn primary', type: 'button', disabled: can ? null : true, onclick: confirmImport },
+          can ? `Uvozi ${izpiskeAcc(k)} (${txWord(an.totalFresh)})` : blocked && an.items.some((a) => a.res?.ok) ? 'Najprej izberi račun' : 'Uvoz ni mogoč'),
+      ),
+    );
+  }
+  build();
+  return card;
+}
+
+async function confirmImport() {
+  const p = S.pending;
+  if (!p?.an || p.saving) return;
+  const an = p.an;
+  const list = an.importable;
+  if (!list.length || (an.needsAcc && !p.orphanAcc)) return;
+  p.saving = true;
+  const ms = Date.now();
+  const now = new Date(ms).toISOString();
+  const fresh = [];
+  const batches = list.map((a, i) => {
+    const id = `b:${ms}:${i}`;
+    for (const t of a.fresh) {
+      t.batch = id;
+      t.imported = now;
+      t.manualCat = null;
+    }
+    fresh.push(...a.fresh);
+    const m = a.res.meta;
+    const b = { id, created: now, account: a.acc, stmtNo: m.stmtNo, stmtDate: m.stmtDate, periodFrom: m.periodFrom, periodTo: m.periodTo, opening: a.res.summary.opening, closing: a.res.summary.closing, count: a.fresh.length, skipped: a.dup };
+    if (m.periodGuessed) b.periodGuessed = true;
+    return b;
+  });
+  const prevAccounts = S.meta.accounts;
+  const metaPut = [{ k: 'lastImport', v: now }];
+  const nm = (p.accName || '').trim();
+  if (nm && p.orphanAcc && list.some((a) => a.needsAcc) && !accountsList().includes(p.orphanAcc)) {
+    S.meta.accounts = { ...(S.meta.accounts || {}), [p.orphanAcc]: nm };
+    metaPut.push({ k: 'accounts', v: S.meta.accounts });
+  }
   S.tx.push(...fresh);
-  S.batches.push(batch);
+  S.batches.push(...batches);
   const changed = recategorize();
   try {
-    await db.commit([{ store: 'tx', put: [...new Set([...fresh, ...changed])] }, { store: 'batches', put: [batch] }, { store: 'meta', put: [{ k: 'lastImport', v: now }] }]);
+    await whileBusy(() => db.commit([{ store: 'tx', put: [...new Set([...fresh, ...changed])] }, { store: 'batches', put: batches }, { store: 'meta', put: metaPut }]));
   } catch (err) {
     const ids = new Set(fresh.map((t) => t.id));
+    const bids = new Set(batches.map((x) => x.id));
     S.tx = S.tx.filter((t) => !ids.has(t.id));
-    S.batches = S.batches.filter((x) => x.id !== batch.id);
+    S.batches = S.batches.filter((x) => !bids.has(x.id));
+    S.meta.accounts = prevAccounts;
     recategorize();
+    p.saving = false;
     toast(`Shranjevanje ni uspelo: ${err?.message || err}`);
+    renderUvoz();
     return;
   }
   S.meta.lastImport = now;
-  navigator.storage?.persist?.().catch?.(() => {});
-  const counts = {};
-  for (const t of fresh) counts[t.month] = (counts[t.month] || 0) + 1;
-  S.month = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || months().at(-1);
+  navigator.storage?.persist?.().catch(() => {});
+  if (list.length === 1) {
+    const counts = {};
+    for (const t of fresh) counts[t.month] = (counts[t.month] || 0) + 1;
+    S.month = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || months().at(-1);
+  } else {
+    S.month = fresh.map((t) => t.month).filter(Boolean).sort().at(-1) || months().at(-1);
+  }
   S.pending = null;
-  toast(`Uvoženo: ${txWord(fresh.length)}`);
+  toast(list.length > 1 ? `Uvoženo: ${izpiskov(list.length)}, ${txWord(fresh.length)}` : `Uvoženo: ${txWord(fresh.length)}`);
   go('pregled');
+}
+
+// Kateri meseci po računih nimajo izpiska.
+function missingCard() {
+  const mm = missingMonths(S.batches, S.tx, new Date());
+  if (!mm.length) return null;
+  const many = mm.length > 1;
+  const list = (ms) => (ms.length > 12 ? `${ms.slice(0, 12).map(monthName).join(', ')} in še ${ms.length - 12}` : ms.map(monthName).join(', '));
+  const lack = (n) => `${plural(n, 'manjka', 'manjkata', 'manjkajo', 'manjka')} ${izpiskov(n)}`;
+  return h('div', { class: 'card' },
+    h('h3', {}, 'Manjkajoči izpiski'),
+    h('ul', { class: 'checks' }, mm.map((x) => (x.missing.length
+      ? check('warn', `${accountName(x.account)}: ${lack(x.missing.length)} – ${list(x.missing)}`)
+      : check('ok', `${many ? `${accountName(x.account)}: vsi` : 'Vsi'} izpiski od ${monthGen(x.from)} do ${monthGen(x.to)} so uvoženi.`)))),
+    mm.some((x) => x.missing.length) ? h('p', { class: 'muted small' }, 'Prenesi jih v Bank@Net in uvozi tukaj – lahko več naenkrat.') : null,
+  );
+}
+
+// Obdobje izpiska; za stare izpiske brez obdobja ga ocenimo iz njihovih transakcij.
+function batchPeriod(b) {
+  if (b.periodFrom) return { from: b.periodFrom, to: b.periodTo, guessed: !!b.periodGuessed };
+  const g = periodFromTx(S.tx.filter((t) => t.batch === b.id));
+  return g ? { from: g.periodFrom, to: g.periodTo, guessed: true } : null;
 }
 
 function batchList() {
   if (!S.batches.length) return null;
-  const list = [...S.batches].sort((a, b) => (b.periodFrom || '').localeCompare(a.periodFrom || ''));
+  const groups = new Map([...accountsList(), ''].map((k) => [k, []]));
+  for (const b of S.batches) {
+    const k = b.account || '';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push({ b, per: batchPeriod(b) });
+  }
+  const used = [...groups].filter(([, l]) => l.length);
+  const heads = used.length > 1 || used[0][0] === '';
   return h('div', { class: 'card' },
     h('h3', {}, 'Uvoženi izpiski'),
-    h('ul', { class: 'batches' }, list.map((b) => h('li', {},
-      h('div', {},
-        h('strong', {}, `${b.stmtNo ? `Št. ${b.stmtNo} · ` : ''}${b.periodFrom ? `${fmtDate(b.periodFrom)} – ${fmtDate(b.periodTo)}` : 'Izpisek'}`),
-        h('span', { class: 'muted small block' }, `${txWord(b.count)} · uvoženo ${fmtDate(b.created.slice(0, 10))}`),
-      ),
-      h('button', { class: 'btn small', type: 'button', onclick: () => undoBatch(b) }, 'Razveljavi'),
-    ))),
+    used.map(([acc, list]) => [
+      heads ? h('h4', { class: 'grouphead' }, acc ? `${accountName(acc)} · ${maskIban(acc)}` : 'Brez računa') : null,
+      h('ul', { class: 'batches' }, list.sort((x, y) => (y.per?.from || '').localeCompare(x.per?.from || '')).map(({ b, per }) => h('li', {},
+        h('div', {},
+          h('strong', {}, `${b.stmtNo ? `Št. ${b.stmtNo} · ` : ''}${per ? `${fmtDate(per.from)} – ${fmtDate(per.to)}` : 'Izpisek'}`),
+          h('span', { class: 'muted small block' }, `${txWord(b.count)} · uvoženo ${fmtDate(b.created.slice(0, 10))}${per?.guessed ? ' · obdobje ocenjeno' : ''}`),
+        ),
+        h('button', { class: 'btn small', type: 'button', onclick: () => undoBatch(b) }, 'Razveljavi'),
+      ))),
+    ]),
+    used.some(([acc]) => acc === '') ? h('p', { class: 'muted small' }, 'Izpiske brez računa dodeliš v Nastavitve → Računi.') : null,
   );
 }
 
@@ -1311,7 +1664,9 @@ function renderNastavitve() {
     h('div', { class: 'card' },
       h('h2', {}, 'Varnostna kopija'),
       h('p', { class: 'muted' }, 'Podatki so samo na tem telefonu. Kopijo shrani v Datoteke ali iCloud Drive – če aplikacijo izbrišeš z začetnega zaslona, se izbrišejo tudi podatki.'),
+      h('p', { class: 'small' }, 'Preden aplikacijo izbrišeš ali znova dodaš na začetni zaslon, izvozi kopijo – nova namestitev je prazna, nato »Obnovi iz kopije«.'),
       h('p', { class: 'small' }, S.meta.lastBackup ? `Zadnja kopija: ${fmtDate(S.meta.lastBackup.slice(0, 10))}` : 'Kopije še nisi naredil.'),
+      storageInfo(),
       h('div', { class: 'stack' },
         h('button', { class: 'btn primary', type: 'button', onclick: exportBackup }, 'Izvozi varnostno kopijo (JSON)'),
         h('button', { class: 'btn', type: 'button', onclick: exportCsv }, 'Izvozi transakcije (CSV)'),
@@ -1344,14 +1699,36 @@ function renderNastavitve() {
       h('p', { class: 'small' }, h('a', { href: 'analiza.html' }, 'Orodje za analizo postavitve izpiska')),
       h('button', { class: 'btn danger', type: 'button', onclick: wipeAll }, 'Izbriši vse podatke'),
     ),
-    h('p', { class: 'muted small center' }, `Poraba ${VERSION} · brez strežnika in brez analitike · deluje brez povezave`),
+    h('div', { class: 'footer' },
+      h('p', { class: 'muted small center' }, `Poraba ${VERSION} · brez strežnika in brez analitike · deluje brez povezave`),
+      h('button', { class: 'linkbtn small', type: 'button', onclick: checkUpdate }, 'Preveri posodobitev'),
+    ),
   );
+}
+
+// Trajna shramba in zasedenost (če brskalnik to pove).
+function storageInfo() {
+  const el = h('p', { class: 'small muted', hidden: true });
+  const st = navigator.storage;
+  Promise.all([
+    st?.persisted ? st.persisted().catch(() => null) : null,
+    st?.estimate ? st.estimate().catch(() => null) : null,
+  ]).then(([persisted, est]) => {
+    const parts2 = [];
+    if (persisted === true) parts2.push('Trajna shramba: potrjena');
+    else if (persisted === false) parts2.push('Trajna shramba: ni potrjena – redno izvažaj kopijo');
+    if (typeof est?.usage === 'number') parts2.push(`Zasedeno: ${(est.usage / 1048576).toFixed(1).replace('.', ',')} MB`);
+    el.textContent = parts2.join(' · ');
+    el.hidden = !parts2.length;
+  });
+  return el;
 }
 
 function accountsCard() {
   const accs = accountsList();
-  if (!accs.length) return null;
+  const orphans = S.batches.filter((b) => !b.account);
   const ot = ownTargets(S.tx);
+  const miss = new Map(missingMonths(S.batches, S.tx, new Date()).map((x) => [x.account, x]));
   const rename = async (iban) => {
     const name = prompt('Ime računa (npr. Glavni račun, Kartica):', accountName(iban));
     if (!name || !name.trim()) return;
@@ -1360,13 +1737,15 @@ function accountsCard() {
   };
   return h('div', { class: 'card' },
     h('h2', {}, 'Računi'),
-    h('ul', { class: 'setlist' }, accs.map((iban) => {
-      const bs = S.batches.filter((b) => b.account === iban).sort((a, b) => (a.periodFrom || '').localeCompare(b.periodFrom || ''));
+    accs.length ? h('ul', { class: 'setlist' }, accs.map((iban) => {
+      const bs = S.batches.filter((b) => b.account === iban).map(batchPeriod).filter(Boolean).sort((a, b) => a.from.localeCompare(b.from));
+      const n = miss.get(iban)?.missing.length || 0;
       return h('li', {},
-        h('div', {}, h('strong', {}, accountName(iban)), h('span', { class: 'muted small block' }, `${maskIban(iban)} · ${bs.length} izpiskov${bs.length ? ` · ${fmtDate(bs[0].periodFrom)} – ${fmtDate(bs.at(-1).periodTo)}` : ''}`)),
+        h('div', {}, h('strong', {}, accountName(iban)), h('span', { class: 'muted small block' }, `${maskIban(iban)} · ${izpiskov(S.batches.filter((b) => b.account === iban).length)}${bs.length ? ` · ${fmtDate(bs[0].from)} – ${fmtDate(bs.at(-1).to)}` : ''}`, n ? h('span', { class: 'warnt' }, ` · manjka ${n}`) : null)),
         h('button', { class: 'btn small', type: 'button', onclick: () => rename(iban) }, 'Preimenuj'),
       );
-    })),
+    })) : h('p', { class: 'muted small' }, 'Še ni uvoženega računa z IBAN-om.'),
+    orphans.length ? orphanSection(orphans) : null,
     ot.accounts.length || ot.flik.count ? h('div', { class: 'hint col' },
       h('p', {}, h('strong', {}, 'Denar, ki ga pošiljaš sebi'), ' – kaj si z njim kupil, je na izpisku tistega računa. V Bank@Net poišči račun s spodnjo končnico, prenesi njegove izpiske in jih uvozi tukaj. Prenosi se potem ne štejejo dvakrat.'),
       h('ul', { class: 'setlist compact' },
@@ -1375,6 +1754,79 @@ function accountsCard() {
       ),
     ) : h('p', { class: 'muted small' }, accs.length > 1 ? 'Prenosi med temi računi se samodejno izločijo iz porabe.' : 'Uvoziš lahko tudi izpiske drugih računov ali kartic v isti obliki – prenosi med njimi se ne bodo šteli dvakrat.'),
   );
+}
+
+// Stari izpiski brez računa (npr. kartica, uvožena pred 2.5): uporabnik jih dodeli računu.
+function orphanSection(orphans) {
+  const ids = orphans.map((b) => b.id);
+  const key = [...ids].sort().join('|');
+  if (S.assign?.key !== key) S.assign = { key, sel: new Set(ids), accMode: '', ibanText: '', accName: '', orphanAcc: '' };
+  const st = S.assign;
+  const btn = h('button', { class: 'btn primary block', type: 'button', onclick: () => assignBatches() }, 'Dodeli račun');
+  const upd = () => { btn.disabled = !(st.orphanAcc && st.sel.size); };
+  upd();
+  const list = orphans.map((b) => ({ b, per: batchPeriod(b) })).sort((x, y) => (y.per?.from || '').localeCompare(x.per?.from || ''));
+  return h('div', { class: 'orphans' },
+    h('h3', {}, 'Izpiski brez računa'),
+    h('p', { class: 'muted small' }, 'Uvoženi so bili brez številke računa (npr. izpiski kartice). Izberi, kateremu računu pripadajo – potem se prenosi med računi ne štejejo dvakrat.'),
+    h('ul', { class: 'setlist' }, list.map(({ b, per }) => {
+      const cb = h('input', { type: 'checkbox', checked: st.sel.has(b.id) ? true : null, 'aria-label': 'Izberi izpisek' });
+      cb.addEventListener('change', () => {
+        if (cb.checked) st.sel.add(b.id);
+        else st.sel.delete(b.id);
+        upd();
+      });
+      return h('li', {}, h('label', { class: 'check' }, cb, h('span', {},
+        h('strong', {}, per ? `${fmtDate(per.from)} – ${fmtDate(per.to)}` : 'Izpisek'),
+        h('span', { class: 'muted small block' }, `${txWord(S.tx.filter((t) => t.batch === b.id).length)}${b.stmtNo ? ` · št. ${b.stmtNo}` : ''} · uvoženo ${fmtDate(b.created.slice(0, 10))}`),
+      )));
+    })),
+    accountPicker(st, { label: 'Kateremu računu pripadajo?', onSelect: () => renderNastavitve(), onInput: upd }),
+    btn,
+  );
+}
+
+async function assignBatches() {
+  const st = S.assign;
+  const acc = st?.orphanAcc;
+  if (!acc || !st.sel.size) return;
+  const bs = S.batches.filter((b) => st.sel.has(b.id) && !b.account);
+  const bids = new Set(bs.map((b) => b.id));
+  const txs = S.tx.filter((t) => bids.has(t.batch));
+  const nm = (st.accName || '').trim();
+  const name = nm || accountName(acc);
+  const isNewAcc = !accountsList().includes(acc);
+  if (!confirm(`Dodelim ${izpiskeAcc(bs.length)} (${txWord(txs.length)}) računu ${name}? Prenosi med računi se preračunajo.${needsBackup() ? ' Pred tem priporočam varnostno kopijo.' : ''}`)) return;
+  const snapTx = S.tx.map((t) => ({ ...t }));
+  const snapB = S.batches.map((b) => ({ ...b }));
+  const prevAccounts = S.meta.accounts;
+  for (const b of bs) {
+    b.account = acc;
+    if (!b.periodFrom) {
+      const g = periodFromTx(txs.filter((t) => t.batch === b.id));
+      if (g) Object.assign(b, g, { periodGuessed: true });
+    }
+  }
+  for (const t of txs) t.account = acc; // ID-ji ostanejo
+  const ops = [{ store: 'batches', put: bs }];
+  if (nm && isNewAcc) S.meta.accounts = { ...(S.meta.accounts || {}), [acc]: nm };
+  if (S.meta.accounts !== prevAccounts) ops.push({ store: 'meta', put: [{ k: 'accounts', v: S.meta.accounts }] });
+  const changed = recategorize();
+  ops.push({ store: 'tx', put: [...new Set([...txs, ...changed])] });
+  try {
+    await whileBusy(() => db.commit(ops));
+  } catch (err) {
+    S.tx = snapTx;
+    S.batches = snapB;
+    S.meta.accounts = prevAccounts;
+    MAIN = undefined;
+    toast(`Shranjevanje ni uspelo: ${err?.message || err}`);
+    render();
+    return;
+  }
+  S.assign = null;
+  toast(`Dodeljeno: ${izpiskov(bs.length)}, ${txWord(txs.length)}`);
+  render();
 }
 
 async function copyForClaude(ex) {
@@ -1505,7 +1957,9 @@ async function wipeAll() {
   const c = DEFAULT_CATEGORIES.map((x, i) => ({ ...x, order: i }));
   await db.putMany('cats', c);
   setCats(c);
-  Object.assign(S, { rules: [], tx: [], batches: [], meta: {}, month: null, pending: null });
+  Object.assign(S, { rules: [], tx: [], batches: [], meta: {}, month: null, pending: null, assign: null });
+  await db.setMeta('dataVersion', DATA_VERSION);
+  S.meta.dataVersion = DATA_VERSION;
   toast('Vsi podatki izbrisani');
   go('pregled');
 }
@@ -1520,6 +1974,8 @@ async function shareOrDownload(content, name, type) {
         return true;
       } catch (err) {
         if (err?.name === 'AbortError') return false;
+        // iOS: deljenje po čakanju (await) nima več »dotika« uporabnika – ponudimo gumb, ki deli takoj.
+        if (err?.name === 'NotAllowedError') return shareSheet(file, name);
       }
     }
   }
@@ -1532,6 +1988,35 @@ async function shareOrDownload(content, name, type) {
   return true;
 }
 
+function shareSheet(file, name) {
+  return new Promise((resolve) => {
+    const dlg = $('#txdlg');
+    let result = false;
+    const onClose = () => {
+      dlg.removeEventListener('close', onClose);
+      resolve(result);
+    };
+    mount(dlg, h('form', { method: 'dialog', class: 'sheet-body' },
+      h('h2', { id: 'txdlg-title' }, 'Datoteka je pripravljena'),
+      h('p', { class: 'muted small' }, `${name} – tapni »Deli zdaj« in jo shrani v Datoteke ali iCloud Drive (ali jo pošlji Claudu).`),
+      h('div', { class: 'sheet-actions' },
+        h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Prekliči'),
+        h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+          try {
+            await navigator.share({ files: [file], title: name });
+            result = true;
+          } catch (err) {
+            if (err?.name !== 'AbortError') toast('Deljenje ni uspelo.');
+          }
+          dlg.close();
+        } }, 'Deli zdaj'),
+      ),
+    ));
+    dlg.addEventListener('close', onClose);
+    if (!dlg.open) dlg.showModal();
+  });
+}
+
 async function exportBackup() {
   const now = new Date().toISOString();
   const data = {
@@ -1539,7 +2024,7 @@ async function exportBackup() {
     version: 2,
     app: VERSION,
     exported: now,
-    data: { cats: S.cats, rules: S.rules, batches: S.batches, tx: S.tx, settings: { aliases: aliases(), recHidden: S.meta.recHidden || [], accounts: S.meta.accounts || {}, catsVersion: S.meta.catsVersion || 1 } },
+    data: { cats: S.cats, rules: S.rules, batches: S.batches, tx: S.tx, settings: { aliases: aliases(), recHidden: S.meta.recHidden || [], accounts: S.meta.accounts || {}, catsVersion: S.meta.catsVersion || 1, dataVersion: S.meta.dataVersion || DATA_VERSION } },
   };
   const ok = await shareOrDownload(JSON.stringify(data), `poraba-kopija-${now.slice(0, 10)}.json`, 'application/json');
   if (!ok) return;
@@ -1584,20 +2069,26 @@ async function restoreBackup(file) {
     { k: 'recHidden', v: settings.recHidden || [] },
     { k: 'accounts', v: settings.accounts || {} },
     { k: 'catsVersion', v: settings.catsVersion || 1 },
+    { k: 'dataVersion', v: settings.dataVersion || 1 },
   ];
-  await db.commit([
-    { store: 'cats', clear: true, put: cats },
-    { store: 'rules', clear: true, put: d.rules || [] },
-    { store: 'batches', clear: true, put: d.batches || [] },
-    { store: 'tx', clear: true, put: d.tx },
-    { store: 'meta', put: meta },
-  ]);
-  setCats(cats);
-  S.rules = d.rules || [];
-  S.batches = d.batches || [];
-  S.tx = d.tx;
-  for (const m of meta) S.meta[m.k] = m.v;
-  if ((S.meta.catsVersion || 1) < CATS_VERSION) await migrateCats();
+  await whileBusy(async () => {
+    await db.commit([
+      { store: 'cats', clear: true, put: cats },
+      { store: 'rules', clear: true, put: d.rules || [] },
+      { store: 'batches', clear: true, put: d.batches || [] },
+      { store: 'tx', clear: true, put: d.tx },
+      { store: 'meta', put: meta },
+    ]);
+    setCats(cats);
+    S.rules = d.rules || [];
+    S.batches = d.batches || [];
+    S.tx = d.tx;
+    S.pending = null;
+    S.assign = null;
+    for (const m of meta) S.meta[m.k] = m.v;
+    if ((S.meta.catsVersion || 1) < CATS_VERSION) await migrateCats();
+    if ((S.meta.dataVersion || 0) < DATA_VERSION) await migrateData();
+  });
   S.month = months().at(-1) || null;
   toast('Kopija obnovljena');
   go('pregled');

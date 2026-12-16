@@ -482,3 +482,41 @@ export function quickGroups(txs, filter, aliases = {}) {
     .map((m) => ({ ...m, txs: m.txs.sort((a, b) => b.date.localeCompare(a.date)) }))
     .sort((a, b) => (b.out + b.inn) - (a.out + a.inn));
 }
+
+// ---------- manjkajoči izpiski ----------
+const validYm = (m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m || '');
+
+// Za vsak uvožen račun: kateri meseci nimajo izpiska. Pokritost iz obdobij izpiskov (ali mesecev njihovih transakcij),
+// začetek je prvi pokrit mesec ali prvi mesec, ko je drug uvožen račun nakazal na ta račun; konec je prejšnji mesec
+// (izpisek za tekoči mesec še ni na voljo) ali zadnji pokrit mesec. today: Date ali 'YYYY-MM-DD'.
+export function missingMonths(batches, txs, today = new Date()) {
+  const todayYm = typeof today === 'string' ? today.slice(0, 7) : `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+  const prevYm = addMonths(todayYm, -1);
+  const byAcc = new Map();
+  for (const b of batches) {
+    if (!b.account) continue;
+    if (!byAcc.has(b.account)) byAcc.set(b.account, new Set());
+    const set = byAcc.get(b.account);
+    const f = (b.periodFrom || '').slice(0, 7);
+    const t = (b.periodTo || '').slice(0, 7);
+    if (validYm(f) && validYm(t) && f <= t) {
+      for (let m = f, n = 0; m <= t && n < 600; m = addMonths(m, 1), n++) set.add(m);
+    } else {
+      for (const x of txs) if (x.batch === b.id && validYm(x.month)) set.add(x.month);
+    }
+  }
+  const out = [];
+  for (const [account, set] of byAcc) {
+    const covered = [...set].sort();
+    if (!covered.length) continue;
+    let from = covered[0];
+    for (const x of txs) {
+      if (x.account && x.account !== account && x.cpIban === account && x.amount < 0 && validYm(x.month) && x.month < from) from = x.month;
+    }
+    const to = prevYm > covered.at(-1) ? prevYm : covered.at(-1);
+    const missing = [];
+    for (let m = from, n = 0; m <= to && n < 600; m = addMonths(m, 1), n++) if (!set.has(m)) missing.push(m);
+    out.push({ account, from, to, covered, missing });
+  }
+  return out;
+}

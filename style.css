@@ -699,3 +699,40 @@ button.insight:active { background: var(--track); }
 }
 .qcat:active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .qcat.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+
+/* --- 2.5: uvoz več izpiskov, izbira računa, manjkajoči izpiski, namestitev --- */
+body.kbd .tabbar { display: none; }
+.installhint {
+  display: flex; align-items: flex-start; gap: 12px;
+  margin: 8px 0 12px; padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 14px; line-height: 1.4;
+}
+.installhint p { margin: 0; flex: 1; min-width: 0; }
+.installhint .linkbtn { flex: none; padding: 0; color: var(--warn-text); text-decoration: underline; }
+.accpick {
+  display: grid; gap: 12px;
+  margin: 2px 0 12px; padding: 12px;
+  border-radius: 12px;
+  background: var(--track);
+  border: 1px solid var(--warn-line);
+}
+.accpick .select, .accpick .input { background: var(--card); }
+.accpick .warnt { margin: -2px 0 0; }
+.reportbody > dl:first-child { margin-top: 0; }
+.chk > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.grouphead { margin: 14px 0 0; font-size: 13px; font-weight: 700; color: var(--muted); }
+.grouphead:first-of-type { margin-top: 4px; }
+.orphans { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.orphans h3 { margin: 0; }
+.orphans p { margin: 0; }
+.orphans .setlist li { padding: 9px 0; }
+.orphans .check { flex: 1; min-width: 0; }
+.shortcut { margin-top: 12px; }
+.shortcut .steps { margin-top: 6px; }
+.footer { display: grid; justify-items: center; gap: 2px; margin: 8px 0 4px; }
+.footer p { margin: 0; }
+.report .sheet-actions .btn { flex: 1 1 auto; }
