@@ -1,0 +1,15 @@
+{
+  "name": "Poraba",
+  "short_name": "Poraba",
+  "description": "Pregled porabe iz bančnih izpiskov – deluje samo na telefonu, brez povezave.",
+  "lang": "sl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f1720",
+  "theme_color": "#0f1720",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

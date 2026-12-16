@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="sl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0f1720">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Poraba">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <title>Poraba – analiza izpiska</title>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>Poraba</h1>
+    <p class="sub">Faza 1 · analiza postavitve izpiska</p>
+  </header>
+
+  <main>
+    <section class="card">
+      <p>Izberi PDF izpisek iz Bank@Net. Aplikacija ga prebere <strong>samo na tem telefonu</strong> – nič se ne pošlje na splet.</p>
+      <label class="btn primary block" for="file">Izberi izpisek (PDF)</label>
+      <input id="file" class="visually-hidden" type="file" accept="application/pdf,.pdf">
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="result" class="card" hidden>
+      <h2>Rezultat</h2>
+      <p id="summary"></p>
+      <p id="meta" class="muted small"></p>
+      <div class="note">
+        <strong>Preden deliš, preglej predogled.</strong>
+        Imena, naslovi, IBAN-i, zneski in opisi so zamaskirani (<code>x</code>, <code>X</code>, <code>9</code>).
+        Če je ostal zamaskiran kakšen <em>napis</em> (glava stolpcev, »Končno stanje«, »Skupaj« …), tapni to vrstico, da jo razkriješ.
+        Vrstic z osebnimi podatki ne razkrivaj.
+      </div>
+      <div id="preview" class="preview"></div>
+      <div class="actions">
+        <span id="revealCount" class="muted small"></span>
+        <div class="buttons">
+          <button id="share" class="btn primary" type="button">Deli JSON</button>
+          <button id="download" class="btn" type="button">Prenesi</button>
+          <button id="copy" class="btn" type="button">Kopiraj</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="muted small">Brez strežnika in brez analitike. Po prvem obisku deluje tudi brez povezave. <span id="ver"></span></footer>
+</body>
+</html>
