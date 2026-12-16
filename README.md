@@ -3,6 +3,10 @@
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
 Izpisek se prebere **samo na telefonu**. Ni strežnika in ni analitike, po prvem obisku pa deluje tudi brez povezave.
 
+## Novo v 2.2
+
+- Prenovljen izgled za iPhone: berljiva statusna vrstica, naslovi zaslonov, prosojen spodnji meni, ločila tisočic (1.234,56 €), urejene vrstice limitov in ponavljajočih stroškov, brez povečevanja zaslona pri vnosu.
+
 ## Novo v 2.1
 
 - **Načrt** (nov zavihek): mesečni limiti po kategorijah, ponavljajoči stroški (naročnine, trajniki, stroški vodenja računa) z mesečnim in letnim zneskom, letni/občasni stroški, razdeljeni na mesece, in pregled oznak.

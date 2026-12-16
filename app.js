@@ -8,7 +8,8 @@ import {
 } from './insights.js';
 import * as db from './db.js';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
+const TITLES = { pregled: 'Pregled', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
 const BACKUP_DAYS = 30;
 const PROTECTED_CATS = new Set(['prenosi', 'banka']);
 const TYPE_LABEL = { odhodek: 'Odhodek', prihodek: 'Prihodek', prenos: 'Ne šteje' };
@@ -64,7 +65,7 @@ function s(tag, attrs, ...kids) {
   return el;
 }
 
-const EUR = new Intl.NumberFormat('sl-SI', { style: 'currency', currency: 'EUR' });
+const EUR = new Intl.NumberFormat('sl-SI', { style: 'currency', currency: 'EUR', useGrouping: 'always' });
 const money = (c) => EUR.format((c || 0) / 100);
 const signed = (c) => (c > 0 ? '+' : '') + money(c);
 const ymDate = (ym) => {
@@ -74,14 +75,16 @@ const ymDate = (ym) => {
 const monthName = (ym) => new Intl.DateTimeFormat('sl-SI', { month: 'long', year: 'numeric' }).format(ymDate(ym));
 const monthShort = (ym) => new Intl.DateTimeFormat('sl-SI', { month: 'short' }).format(ymDate(ym)).replace('.', '');
 const fmtDate = (iso) => (iso ? `${+iso.slice(8, 10)}. ${+iso.slice(5, 7)}. ${iso.slice(0, 4)}` : '');
-const dayLabel = (iso) => new Intl.DateTimeFormat('sl-SI', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(iso));
+const cap = (str) => str.charAt(0).toUpperCase() + str.slice(1);
+const dayLabel = (iso) => cap(new Intl.DateTimeFormat('sl-SI', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${iso}T12:00:00`)));
+const shortDate = (iso) => (iso ? `${+iso.slice(8, 10)}. ${+iso.slice(5, 7)}.` : '');
 const maskIban = (iban) => (iban ? `${iban.slice(0, 4)} •••• ${iban.slice(-4)}` : '—');
 const daysSince = (iso) => (iso ? Math.floor((Date.now() - Date.parse(iso)) / 86400000) : Infinity);
 const plural = (n, one, two, few, many) => {
   const m = n % 100;
   return m === 1 ? one : m === 2 ? two : m === 3 || m === 4 ? few : many;
 };
-const txWord = (n) => `${n} ${plural(n, 'transakcija', 'transakciji', 'transakcije', 'transakcij')}`;
+const txWord = (n) => `${n}\u00a0${plural(n, 'transakcija', 'transakciji', 'transakcije', 'transakcij')}`;
 
 function parseEuro(str) {
   const v = String(str || '').trim().replace(/\s|€/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.');
@@ -177,6 +180,8 @@ function registerSW() {
 
 function go(view) {
   S.view = view;
+  $('#title').textContent = TITLES[view];
+  document.title = view === 'pregled' ? 'Poraba' : `${TITLES[view]} · Poraba`;
   document.querySelectorAll('.view').forEach((v) => (v.hidden = v.id !== `view-${view}`));
   document.querySelectorAll('.tab').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
   render();
@@ -229,9 +234,9 @@ function limitRow(c, spent) {
   const note = pct > 1 ? `prekoračeno za ${money(spent - c.limit)}` : `ostane ${money(c.limit - spent)}`;
   return h('div', { class: `limitrow ${state}` },
     h('span', { class: 'catname' }, c.name),
-    h('span', { class: 'catval' }, `${money(spent)} / ${money(c.limit)}`),
+    h('span', { class: 'catval' }, money(spent), h('span', { class: 'of' }, ` / ${money(c.limit)}`)),
     h('span', { class: 'bar' }, h('span', { class: 'fill', style: { width: `${Math.min(100, Math.max(1.5, pct * 100))}%` } })),
-    h('span', { class: 'limnote' }, state === 'over' ? '✗ ' : state === 'near' ? '! ' : '', note),
+    h('span', { class: 'limnote' }, state === 'over' ? '✗ ' : state === 'near' ? '! ' : '', `${note} · ${Math.round(pct * 100)}\u00a0%`),
   );
 }
 
@@ -273,7 +278,7 @@ function renderPregled() {
 
   const rec = recurring().filter((r) => !r.hidden && r.status === 'aktivno');
   const recCard = rec.length ? h('button', { class: 'card linkcard', type: 'button', onclick: () => go('nacrt') },
-    h('span', {}, h('strong', {}, 'Ponavljajoči stroški'), h('span', { class: 'muted small block' }, `${rec.length} ${plural(rec.length, 'aktiven', 'aktivna', 'aktivni', 'aktivnih')} · ${money(rec.reduce((a, r) => a + r.yearly, 0))} na leto`)),
+    h('span', {}, h('strong', {}, 'Ponavljajoči stroški'), h('span', { class: 'muted small block' }, `${rec.length}\u00a0${plural(rec.length, 'aktiven', 'aktivna', 'aktivni', 'aktivnih')} · ${money(rec.reduce((a, r) => a + r.yearly, 0))} na leto`)),
     h('span', { class: 'linkval' }, `${money(rec.reduce((a, r) => a + r.monthly, 0))}`, h('span', { class: 'muted small block' }, 'na mesec')),
   ) : null;
 
@@ -396,7 +401,7 @@ function renderTx() {
     h('button', { class: `chip${f.all ? ' on' : ''}`, type: 'button', onclick: () => { f.all = !f.all; renderTx(); } }, 'Vsi meseci'),
     tags.map((tg) => h('button', { class: `chip tagchip${f.tag === tg ? ' on' : ''}`, type: 'button', onclick: () => { f.tag = f.tag === tg ? null : tg; renderTx(); } }, `#${tg}`)),
   );
-  const search = h('input', { class: 'search', type: 'search', placeholder: 'Išči (prejemnik, opis, kategorija, oznaka)', value: f.q, 'aria-label': 'Iskanje' });
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Išči prejemnika, opis, oznako …', value: f.q, 'aria-label': 'Iskanje', autocorrect: 'off', enterkeyhint: 'search' });
   search.addEventListener('input', () => {
     f.q = search.value;
     clearTimeout(renderTx.t);
@@ -506,8 +511,8 @@ function openTx(t) {
   const select = h('select', { class: 'select', 'aria-label': 'Kategorija' }, catOptions(t.cat));
   const applyAll = h('input', { type: 'checkbox', checked: key ? true : null, disabled: key ? null : true });
   const spread = h('select', { class: 'select', 'aria-label': 'Razdeli na mesece' },
-    SPREAD_OPTIONS.map((n) => h('option', { value: String(n), selected: (t.spread || 1) === n ? true : null }, n === 1 ? 'Ne – ves znesek v tem mesecu' : `Na ${n} ${plural(n, 'mesec', 'meseca', 'mesece', 'mesecev')} (${money(Math.round(Math.abs(t.amount) / n))} na mesec)`)));
-  const tagInput = h('input', { class: 'input', value: (t.tags || []).join(', '), placeholder: 'npr. dopust, kombi', list: 'taglist', 'aria-label': 'Oznake' });
+    SPREAD_OPTIONS.map((n) => h('option', { value: String(n), selected: (t.spread || 1) === n ? true : null }, n === 1 ? 'Ne, ves znesek v tem mesecu' : `${n} ${plural(n, 'mesec', 'meseca', 'mesece', 'mesecev')} · ${money(Math.round(Math.abs(t.amount) / n))}/mes.`)));
+  const tagInput = h('input', { class: 'input', value: (t.tags || []).join(', '), placeholder: 'brez oznak', list: 'taglist', 'aria-label': 'Oznake', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' });
   const tagList = h('datalist', { id: 'taglist' }, tagsAll().map((tg) => h('option', { value: tg })));
 
   // urejevalnik delitve med kategorije
@@ -516,7 +521,7 @@ function openTx(t) {
   const remain = h('p', { class: 'small' });
   const addSplitRow = (cat = '', amount = '') => {
     const sel = h('select', { class: 'select', 'aria-label': 'Kategorija dela' }, catOptions(cat));
-    const inp = h('input', { class: 'input amount', inputmode: 'decimal', value: amount, placeholder: '0,00', 'aria-label': 'Znesek dela' });
+    const inp = h('input', { class: 'input amount', inputmode: 'decimal', value: amount, placeholder: '0,00 €', 'aria-label': 'Znesek dela' });
     const del = h('button', { class: 'iconbtn small', type: 'button', 'aria-label': 'Odstrani vrstico', onclick: () => { row.remove(); updRemain(); } }, '×');
     const row = h('div', { class: 'splitrow' }, sel, inp, del);
     inp.addEventListener('input', updRemain);
@@ -587,8 +592,8 @@ function openTx(t) {
     h('label', { class: 'check' }, applyAll, h('span', {}, key ? `Uporabi za vse transakcije »${key}« (zdaj in v prihodnje)` : 'Ta transakcija nima prejemnika za pravilo.')),
     h('p', { class: 'muted small' }, srcText, existingRule ? ` Obstaja pravilo za »${key}« → ${catName(existingRule.cat)}.` : ''),
     splitBox,
-    h('label', { class: 'field' }, h('span', {}, 'Letni/občasni strošek – razdeli na mesece'), spread),
-    h('label', { class: 'field' }, h('span', {}, 'Oznake (ločene z vejico)'), tagInput, tagList),
+    h('label', { class: 'field' }, h('span', {}, 'Razdeli na mesece'), h('span', { class: 'fieldhelp' }, 'Za letne in občasne stroške (zavarovanje, registracija …).'), spread),
+    h('label', { class: 'field' }, h('span', {}, 'Oznake'), h('span', { class: 'fieldhelp' }, 'Ločene z vejico, npr. dopust, kombi.'), tagInput, tagList),
     h('div', { class: 'sheet-actions' },
       h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Zapri'),
       t.manualCat ? h('button', { class: 'btn', type: 'button', onclick: async () => { await saveTx(t, { reset: true }); dlg.close(); } }, 'Samodejno') : null,
@@ -722,19 +727,20 @@ function renderNacrt() {
     h('h3', {}, 'Ponavljajoči stroški'),
     recAll.length ? h('p', { class: 'recsum' },
       h('strong', {}, `${money(active.reduce((a, r) => a + r.monthly, 0))} na mesec`),
-      h('span', { class: 'muted small' }, ` · ${money(active.reduce((a, r) => a + r.yearly, 0))} na leto · ${active.length} ${plural(active.length, 'aktiven', 'aktivna', 'aktivni', 'aktivnih')}`),
+      h('span', { class: 'muted small' }, `${money(active.reduce((a, r) => a + r.yearly, 0))} na leto · ${active.length}\u00a0${plural(active.length, 'aktiven', 'aktivna', 'aktivni', 'aktivnih')}`),
     ) : h('p', { class: 'muted small' }, 'Za prepoznavo potrebujem vsaj dva meseca podatkov. Naročnine, trajniki in položnice se pokažejo, ko se plačilo istemu prejemniku ponovi.'),
     rec.length ? h('ul', { class: 'reclist' }, rec.map((r) => h('li', { class: r.hidden ? 'dim' : '' },
       h('div', { class: 'recmain' },
-        h('strong', {}, r.name),
-        h('span', { class: 'muted small block' }, `${r.cadence} · ${money(r.avg)} · zadnjič ${fmtDate(r.lastDate)}${r.status === 'aktivno' ? ` · naslednje ~${monthName(r.next)}` : ''}`),
-        h('span', { class: 'small block' },
+        h('span', { class: 'rectitle' }, r.name),
+        h('span', { class: 'recmeta' }, `${cap(r.cadence)} · ${money(r.avg)} · ${catName(r.cat)}`),
+        h('span', { class: 'recmeta' },
           h('span', { class: `status ${r.status}` }, r.status === 'aktivno' ? '● Aktivno' : '○ Ustavljeno?'),
-          r.sure ? '' : h('span', { class: 'muted' }, ' · zaznano iz 2 plačil'),
-          ` · ${catName(r.cat)}`),
+          ` · zadnjič ${shortDate(r.lastDate)}`,
+          r.sure ? '' : ' · iz 2 plačil'),
       ),
       h('div', { class: 'recside' },
-        h('span', { class: 'catval block' }, `${money(r.monthly)}/mes.`),
+        h('span', { class: 'recamt' }, money(r.monthly)),
+        h('span', { class: 'recper' }, 'na mesec'),
         h('button', { class: 'linkbtn small', type: 'button', onclick: () => setHidden(r.key, !r.hidden) }, r.hidden ? 'Pokaži' : 'Skrij'),
       ),
     ))) : null,
@@ -753,10 +759,11 @@ function renderNacrt() {
     activeSpread.length ? h('p', { class: 'recsum' }, h('strong', {}, `${money(reserve)} na mesec`), h('span', { class: 'muted small' }, ' – toliko bi si mesečno odlagal za te stroške')) : null,
     spreadTx.length ? h('ul', { class: 'reclist' }, spreadTx.map((t) => h('li', {},
       h('button', { class: 'recmain plain', type: 'button', onclick: () => openTx(t) },
-        h('strong', {}, nameOf(t)),
-        h('span', { class: 'muted small block' }, `${fmtDate(t.date)} · ${money(-t.amount)} na ${t.spread} ${plural(t.spread, 'mesec', 'meseca', 'mesece', 'mesecev')} · do ${monthName(addMonths(t.month, t.spread - 1))}`),
+        h('span', { class: 'rectitle' }, nameOf(t)),
+        h('span', { class: 'recmeta' }, `${money(-t.amount)} · ${shortDate(t.date)} ${t.date.slice(0, 4)}`),
+        h('span', { class: 'recmeta' }, `Na ${t.spread} ${plural(t.spread, 'mesec', 'meseca', 'mesece', 'mesecev')}, do ${monthName(addMonths(t.month, t.spread - 1))}`),
       ),
-      h('span', { class: 'catval' }, `${money(Math.round(-t.amount / t.spread))}/mes.`),
+      h('div', { class: 'recside' }, h('span', { class: 'recamt' }, money(Math.round(-t.amount / t.spread))), h('span', { class: 'recper' }, 'na mesec')),
     ))) : h('p', { class: 'muted small' }, 'Še nisi razdelil nobenega stroška.'),
     yearlySuggest.length ? h('div', { class: 'hint' },
       h('p', {}, h('strong', {}, 'Predlog: '), `${yearlySuggest.map((r) => r.name).join(', ')} – plačuješ ${yearlySuggest.length > 1 ? 'jih' : 'ga'} redko. Razdelim na mesece?`),
@@ -781,8 +788,8 @@ function renderNacrt() {
   const tagCard = h('div', { class: 'card' },
     h('h3', {}, 'Oznake'),
     tagEntries.length ? h('ul', { class: 'reclist' }, tagEntries.map(([tg, v]) => h('li', {},
-      h('button', { class: 'recmain plain', type: 'button', onclick: () => openTxFilter({ tag: tg, all: true }) }, h('strong', {}, `#${tg}`), h('span', { class: 'muted small block' }, txWord(v.count))),
-      h('span', { class: 'catval' }, money(v.spend)),
+      h('button', { class: 'recmain plain', type: 'button', onclick: () => openTxFilter({ tag: tg, all: true }) }, h('span', { class: 'rectitle' }, `#${tg}`), h('span', { class: 'recmeta' }, txWord(v.count))),
+      h('div', { class: 'recside' }, h('span', { class: 'recamt' }, money(v.spend))),
     ))) : h('p', { class: 'muted small' }, 'Oznake dodaš v transakciji (npr. »dopust«, »kombi«). Tukaj vidiš, koliko te je stal vsak projekt ali potovanje – čez vse mesece in kategorije.'),
   );
 
