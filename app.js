@@ -10,10 +10,11 @@ import {
 } from './insights.js';
 import { decodePdfBase64, isIban, normIban, analyzeImport, fixCardRows, periodFromTx } from './uvoz.js';
 import * as db from './db.js';
+import { renderAnalitika } from './analitika-ui.js';
 
-const VERSION = '2.5.0';
+const VERSION = '2.6.0';
 const DATA_VERSION = 3; // 3: nakupi s kartico prek »OTP BANKA« niso več bančni stroški
-const TITLES = { pregled: 'Pregled', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
+const TITLES = { pregled: 'Pregled', analiza: 'Analiza', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
 const BACKUP_DAYS = 30;
 const PROTECTED_CATS = new Set(['prenosi', 'banka', 'osebe']);
 const CATS_VERSION = 2;
@@ -39,6 +40,7 @@ const S = {
   showHidden: false,
   claudeAll: false,
   assign: null, // izbira pri dodeljevanju starih izpiskov računu
+  an: { period: '12', account: null, f: null, txShow: 15, smAll: false, parAll: false }, // zavihek Analiza
 };
 
 // ---------- pomožne funkcije ----------
@@ -324,7 +326,7 @@ function go(view) {
 function render() {
   IDX = null;
   MAIN = undefined;
-  ({ pregled: renderPregled, transakcije: renderTx, nacrt: renderNacrt, uvoz: renderUvoz, nastavitve: renderNastavitve })[S.view]();
+  ({ pregled: renderPregled, analiza: renderAnaliza, transakcije: renderTx, nacrt: renderNacrt, uvoz: renderUvoz, nastavitve: renderNastavitve })[S.view]();
   laterReload();
 }
 // Čakajoča nova verzija: naložimo jo malo po izrisu (da se obvestilo še vidi), če je aplikacija takrat prosta.
@@ -583,6 +585,30 @@ function trendCard() {
     barChart({ items, avg, onTap: (x) => { if (x.has) { S.month = x.key; renderPregled(); } }, ariaLabel: `Poraba po mesecih, ${range.length} mesecev` }),
     h('p', { class: 'muted small' }, 'Tapni stolpec za izbiro meseca.'),
   );
+}
+
+// ---------- ANALIZA ----------
+function renderAnaliza() {
+  const root = $('#view-analiza');
+  IDX = null;
+  renderAnalitika(root, {
+    st: S.an,
+    tx: S.tx,
+    batches: S.batches,
+    catMap: S.catMap,
+    aliases: aliases(),
+    accounts: accountsList(),
+    accountName,
+    money,
+    monthShort,
+    monthName,
+    monthShortYear,
+    catName,
+    nameOf,
+    openTx,
+    rerender: renderAnaliza,
+    emptyView: () => [installHint(), empty('Še ni podatkov', 'Uvozi mesečne izpiske iz Bank@Net (PDF) – analiza se izriše iz njih.', importBtn())],
+  });
 }
 
 // ---------- PREGLED: obdobje in trendi ----------

@@ -1,7 +1,19 @@
 # Poraba
 
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
-Izpisek se prebere **samo na telefonu**. Ni strežnika in ni analitike, po prvem obisku pa deluje tudi brez povezave.
+Izpisek se prebere **samo na telefonu**. Ni strežnika in ni sledenja, po prvem obisku pa deluje tudi brez povezave.
+
+## Novo v 2.6 – zavihek Analiza
+
+Nov zavihek **Analiza** (drugi v spodnjem meniju) je interaktivna nadzorna plošča:
+
+- **Navzkrižno filtriranje in drill-down:** tapni stolpec, kategorijo, prejemnika, dan v tednu ali dan v koledarju – filtrirajo se vsi grafi, KPI-ji in seznam transakcij. Aktivni filtri so v vrstici na vrhu (× jih odstrani). Tap na transakcijo odpre podrobnosti.
+- **Poraba po mesecih in napoved:** napoved za naslednje 3 mesece (mediana zadnjih 6 mesecev, razpon 25.–75. percentil), ocena do konca leta in primerjava z lanskim letom. Če je zadnji izpisek delen, oceni še cel mesec.
+- **Denarni tok (waterfall):** prihodki → kategorije → ostane.
+- **Kategorije skozi čas (small multiples):** mini trend za vsako kategorijo s spremembo zadnjih 3 mesecev.
+- **Prejemniki (Pareto):** koliko prejemnikov naredi 80 % porabe, razredi ABC in krivulja.
+- **Kdaj porabiš:** povprečje po dnevih v tednu, ritem meseca (do katerega dne porabiš polovico) in koledar porabe po dnevih.
+- Obdobje in račun izbereš zgoraj. Pod vsakim grafom je **Podatki v tabeli**.
 
 ## Novo v 2.5
 
@@ -107,8 +119,9 @@ Izvozi zamaskirano postavitev in jo pošlji Claudu, da posodobi razčlenjevalnik
 | `uvoz.js` | uvoz več izpiskov, odložišče, IBAN, podvojene transakcije |
 | `categorize.js` | kategorije in pravila |
 | `insights.js` | limiti, ponavljajoči stroški, prejemniki, delitve, trendi, manjkajoči izpiski, izvoz za Claude |
+| `analitika.js`, `analitika-ui.js` | zavihek Analiza: filtri, napoved, waterfall, Pareto, vzorci v času |
 | `db.js` | shranjevanje v IndexedDB na telefonu |
 | `layout.js`, `pdfload.js` | branje PDF-ja |
-| `analiza.html`, `analiza.js` | orodje za analizo postavitve |
+| `analiza.html`, `analiza.js` | orodje za analizo postavitve PDF-ja (ni povezano z zavihkom Analiza) |
 | `sw.js`, `manifest.webmanifest`, ikone | delovanje brez povezave in namestitev |
 | `pdf.min.js`, `pdf.worker.min.js` | Mozilla pdf.js 6.5.438 (legacy), licenca Apache 2.0 |
