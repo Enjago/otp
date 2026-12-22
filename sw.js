@@ -1,6 +1,6 @@
 // sw.js – shrani aplikacijo za delo brez povezave. Ob vsaki novi verziji povečaj CACHE.
 const PREFIX = 'poraba-';
-const CACHE = `${PREFIX}v3.0.0`;
+const CACHE = `${PREFIX}v3.1.0`;
 const FILES = [
   './',
   './index.html',

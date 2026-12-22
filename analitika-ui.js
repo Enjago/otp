@@ -401,6 +401,7 @@ function miniSpark(series, selIdx) {
 function changeTag(ch) {
   if (!ch) return h('span', { class: 'chg flat' }, '–');
   if (ch.isNew) return h('span', { class: 'chg up' }, 'novo');
+  if (ch.once) return h('span', { class: 'chg flat' }, 'enkratno');
   const p = Math.round(ch.pct * 100);
   if (Math.abs(p) < 5) return h('span', { class: 'chg flat' }, '≈');
   return h('span', { class: `chg ${p > 0 ? 'up' : 'down'}` }, `${p > 0 ? '↑' : '↓'}${NB}${Math.abs(p)}${NB}%`);

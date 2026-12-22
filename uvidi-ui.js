@@ -1,5 +1,5 @@
 // uvidi-ui.js – kartice: zakaj mesec odstopa, na kaj poglej, prihajajoča plačila, preverjanje podatkov, novosti.
-import { h, money, signed, shortDate, plural, txWord, monthName, fmtDate } from './dom.js';
+import { h, money, signed, shortDate, plural, txWord, monthName, fmtDate, cap } from './dom.js';
 
 // ---------- zakaj več ali manj kot običajno ----------
 export function driversCard(d, { catName, onCat, monthsLabel }) {
@@ -27,6 +27,40 @@ export function driversCard(d, { catName, onCat, monthsLabel }) {
       d.rest ? h('div', { class: 'drv-row static' }, h('span', { class: 'drv-name' }, 'Vse ostalo'), h('span', { class: 'drv-val' }, signed(d.rest)), bar(d.rest)) : null,
       h('div', { class: 'drv-total' }, h('span', {}, 'Skupaj'), h('span', {}, signed(d.diff))),
     ),
+  );
+}
+
+// ---------- kaj je v mesecu še za urediti ----------
+export function tasksCard(ym, tasks) {
+  const name = monthName(ym).split(' ')[0];
+  if (!tasks.length) return h('p', { class: 'alldone' }, h('span', { 'aria-hidden': 'true' }, '✓'), ` ${cap(name)} je urejen.`);
+  return h('div', { class: 'card tasks' },
+    h('h3', {}, `Uredi ${name}`),
+    tasks.map((t) => h('button', { class: 'insight', type: 'button', dataset: { task: t.id }, onclick: t.go },
+      h('span', { class: 'ins-icon warn', 'aria-hidden': 'true' }, t.icon),
+      h('span', { class: 'ins-text' }, h('strong', {}, t.title), t.text ? h('span', { class: 'muted small block' }, t.text) : null),
+      h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))));
+}
+
+// ---------- kje je to, kar ostane ----------
+export function leftCard(w, { ownName, balance = null, onAccount, onOwn, undecided = 0 }) {
+  if (!w.income && !w.spend) return null;
+  const sent = w.aside + w.others.reduce((a, x) => a + x.v, 0);
+  const text = [w.left >= 0 ? `Od ${money(w.income)} prihodkov si porabil ${money(w.spend)} (${Math.round((w.spend / w.income) * 100)}\u00a0%).` : `Porabil si ${money(-w.left)} več, kot si dobil.`];
+  if (w.account < 0 && sent > 0) text.push(w.left >= 0 ? `Na računu je vseeno ${money(-w.account)} manj, ker si ${money(sent)} dal na svoje druge račune.` : `Še ${money(sent)} si dal na svoje druge račune, zato je na računu ${money(-w.account)} manj.`);
+  else if (w.account >= 0 && sent < 0) text.push(`Na račun si vzel ${money(-sent)} s svojih drugih računov.`);
+  const row = (name, val, sub, onclick) => h(onclick ? 'button' : 'div', { class: 'leftrow', type: onclick ? 'button' : null, onclick },
+    h('span', { class: 'leftname' }, name, sub ? h('span', { class: 'muted small block' }, sub) : null), h('span', { class: 'leftval' }, signed(val)));
+  return h('div', { class: 'card' },
+    h('h3', {}, w.left >= 0 ? 'Kje je to, kar je ostalo' : 'Od kod si vzel razliko'),
+    h('p', { class: 'small' }, text.join(' ')),
+    w.aside ? row(w.aside > 0 ? 'Na varčevanju' : 'Z varčevanja', w.aside) : null,
+    w.others.map((x) => row(ownName(x.key, x.v), x.v, x.open ? (x.v > 0 ? 'Si ga tam porabil? Tapni in povej.' : '') : '', () => onOwn())),
+    w.misc ? row('Drugi prenosi, ki ne štejejo', w.misc) : null,
+    w.timing ? row('Plačano ali vrnjeno v drugem mesecu', w.timing) : null,
+    row('Na uvoženih računih', w.account, balance ? `stanje ${shortDate(balance.date)}: ${money(balance.sum)}` : '', onAccount),
+    h('div', { class: 'drv-total' }, h('span', {}, 'Ostane'), h('span', {}, signed(w.left))),
+    undecided > 0 ? h('p', { class: 'muted small leftnote' }, `Od tega ${money(undecided)} ni zanesljivo: če si jih na drugem računu porabil, ti je v resnici ostalo ${money(w.left - undecided)}.`) : null,
   );
 }
 
@@ -102,6 +136,8 @@ export function newsBody(news) {
     h('p', { class: 'muted' }, 'Tvoji podatki, kategorije in pravila so ostali.'),
     facts.length ? h('div', { class: 'hint col' }, h('p', {}, h('strong', {}, 'Kaj se je spremenilo v tvojih podatkih')), h('ul', { class: 'newsfacts' }, facts.map((f) => h('li', {}, f)))) : null,
     h('ul', { class: 'news' },
+      li('Uredi mesec. ', 'Kratek seznam: brez kategorije, vrnjeni Fliki, drugi računi, drobni nakupi na črpalki.'),
+      li('Kje je to, kar ostane. ', 'Na računu, na varčevanju ali na drugem tvojem računu.'),
       li('Zakaj odstopa mesec. ', 'Pregled pokaže, katere kategorije in kdo so razlog.'),
       li('Na kaj poglej. ', 'Dvojne bremenitve, podražitve naročnin, novi ponavljajoči stroški.'),
       li('Stanje na računih. ', 'V Pregledu in kot graf v Analizi, skupaj z matriko kategorija × mesec.'),

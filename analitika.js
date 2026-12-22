@@ -1,6 +1,6 @@
 // analitika.js – izračuni za zavihek Analiza, brez DOM-a: dejstva, navzkrižni filtri, denarni tok,
 // kategorije skozi čas, Pareto prejemnikov, vzorci v času in napoved. Zneski so v centih.
-import { contributions, addMonths, groupKey, displayName, changeOf, notSpend } from './insights.js';
+import { contributions, addMonths, groupKey, payeeName, changeOf, notSpend, monthOf } from './insights.js';
 
 export const UNC = '__unc'; // nerazvrščeno
 export const OTHER = '__other'; // združene manjše kategorije
@@ -44,10 +44,11 @@ export function facts(txs, { catMap = {}, aliases = {}, range = [], account = nu
       else exp = -c.amount;
       if (gkey === null) {
         gkey = groupKey(t, aliases);
-        name = displayName(t, aliases) || '?';
+        name = payeeName(t, aliases) || '?';
       }
-      const base = c.month === t.month && !!t.date;
-      rows.push({ t, month: c.month, date: t.date || null, base, wd: base ? weekdayOf(t.date) : null, cat: cat ? cat.id : UNC, gkey, name, exp, inc });
+      const day = t.link?.date || t.date; // vračilo zniža dan nakupa
+      const base = c.month === monthOf(t) && !!day;
+      rows.push({ t, month: c.month, date: day || null, base, wd: base ? weekdayOf(day) : null, cat: cat ? cat.id : UNC, gkey, name, exp, inc });
     }
   }
   return rows;

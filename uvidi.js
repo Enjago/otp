@@ -1,7 +1,7 @@
 // uvidi.js – izračuni brez DOM-a: zakaj mesec odstopa, stanje na računih, na kaj je treba pogledati, prihajajoča plačila,
 // predlogi kategorij, preverjanje podatkov z izpiski, iskanje. Zneski so v centih.
-import { groupKey, displayName, addMonths, monthDiff, parts, notSpend } from './insights.js';
-import { nameKey } from './categorize.js';
+import { groupKey, displayName, payeeName, netOut, addMonths, monthDiff, parts, notSpend, monthStats, isPerson } from './insights.js';
+import { nameKey, normText } from './categorize.js';
 import { periodFromTx } from './uvoz.js';
 
 const DAY = 86400000;
@@ -39,7 +39,7 @@ export function drivers(idx, ym, prev, catMap, { aliases = {}, limit = 5, floor 
       const row = cats.get(e.cat);
       row[field] += e.v;
       const k = groupKey(c.t, aliases);
-      if (!row.who.has(k)) row.who.set(k, { gkey: k, name: displayName(c.t, aliases), cur: 0, base: 0 });
+      if (!row.who.has(k)) row.who.set(k, { gkey: k, name: payeeName(c.t, aliases), cur: 0, base: 0 });
       row.who.get(k)[field] += e.v;
     }
   };
@@ -220,7 +220,7 @@ export function alerts(txs, ym, { catMap = {}, aliases = {}, recurring = [], don
       const before = list.filter((x) => x.date < t.date).map((x) => -x.amount);
       if (before.length < 4) continue;
       const med = median(before);
-      if (-t.amount >= 3 * med && -t.amount >= med + 5000 && -t.amount > Math.max(...before)) out.push({ id: `velik:${t.id}`, type: 'velik', gkey, name, amount: -t.amount, usual: Math.round(med), t, weight: 1e6 - t.amount });
+      if (netOut(t) >= 3 * med && netOut(t) >= med + 5000 && netOut(t) > Math.max(...before)) out.push({ id: `velik:${t.id}`, type: 'velik', gkey, name, amount: netOut(t), usual: Math.round(med), t, weight: 1e6 - t.amount });
     }
   }
   const byId = new Map(txs.map((t) => [t.id, t]));
@@ -241,6 +241,114 @@ export function alerts(txs, ym, { catMap = {}, aliases = {}, recurring = [], don
     }
   }
   return out.filter((a) => !seen.has(a.id)).sort((a, b) => b.weight - a.weight);
+}
+
+// ---------- kje je to, kar ostane ----------
+// »Ostane« (prihodki − poraba) razdeli na: spremembo stanja na uvoženih računih, denar na stran in druge tvoje račune.
+// Vsota delov je vedno enaka »ostane«; kar razlikuje, je plačano ali vrnjeno v drugem mesecu (razdelitve, vračila).
+export function whereLeft(txs, idx, months, catMap) {
+  const inRange = new Set(months);
+  const out = { income: 0, spend: 0, left: 0, account: 0, aside: 0, others: [], misc: 0, timing: 0 };
+  for (const m of months) {
+    const st = monthStats(idx, m, catMap);
+    out.income += st.income;
+    out.spend += st.spend;
+  }
+  out.left = out.income - out.spend;
+  const others = new Map();
+  for (const t of txs) {
+    if (!inRange.has(t.month)) continue;
+    out.account += t.amount;
+    for (const p of parts(t)) {
+      const type = catMap[p.cat]?.type;
+      if (type === 'investicija') out.aside -= p.amount;
+      else if (type === 'prenos') {
+        const key = !t.internal && t.own ? ownKey(t) : null;
+        if (!key) out.misc -= p.amount;
+        else others.set(key, (others.get(key) || 0) - p.amount);
+      }
+    }
+  }
+  out.others = [...others].filter(([, v]) => v).map(([key, v]) => ({ key, v })).sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
+  out.timing = out.left - out.account - out.aside - out.misc - sum(out.others.map((x) => x.v));
+  return out;
+}
+
+// Ključ tvojega drugega računa: IBAN, pri Fliku samemu sebi telefonska številka.
+export const ownKey = (t) => t.cpIban || (t.kind === 'takojsnje' ? t.phone || 'flik' : null);
+
+// Tvoji računi, kamor pošiljaš denar in za katere še ne vemo, ali tam varčuješ ali porabljaš.
+export function ownOpen(txs, catMap, done = []) {
+  const seen = new Set(done);
+  const g = new Map();
+  for (const t of txs) {
+    if (!t.own || t.internal || t.manualCat || t.refundOf || catMap[t.cat]?.type !== 'prenos') continue;
+    const key = ownKey(t);
+    if (!key || seen.has(`racun:${key}`)) continue;
+    if (!g.has(key)) g.set(key, { key, flik: !t.cpIban, label: t.cpIban ? t.opis || '' : '', out: 0, back: 0, n: 0, last: '' });
+    const m = g.get(key);
+    m.n++;
+    if (t.amount < 0) m.out -= t.amount;
+    else m.back += t.amount;
+    if (t.date > m.last) m.last = t.date;
+  }
+  return [...g.values()].filter((m) => m.out > 0).sort((a, b) => b.out - a.out);
+}
+
+// ---------- vračila ----------
+const NOT_BACK = /\b(D O O|D D|S P|OBCINA|BANKA|ZAVAROVALNICA|FURS|REPUBLIKA|ZPIZ|ZAVOD|SKLAD)\b/;
+// Prilivi od ljudi v mesecu, za katere še ne vemo, ali vračajo kakšen nakup.
+export function refundsOpen(txs, ym, { done = [], min = 1000 } = {}) {
+  const seen = new Set(done);
+  return txs.filter((t) => t.month === ym && t.amount >= min && !t.own && !t.internal && !t.refundOf && !t.manualCat && !t.splits?.length && !seen.has(`vracilo:${t.id}`)
+    && (isPerson(t) || t.kind === 'drugo') && !NOT_BACK.test(normText(t.name || t.display)) && (!t.cat || t.cat === 'osebe' || t.cat === 'prihodki')
+    && refundTargets(txs, t).length > 0).sort((a, b) => b.amount - a.amount);
+}
+
+// Nakupi, ki bi jih priliv lahko vračal: 45 dni prej do 3 dni kasneje, še nevrnjeni del mora biti dovolj velik.
+export function refundTargets(txs, t) {
+  const day = dayNo(t.date);
+  const out = [];
+  for (const b of txs) {
+    if (b.amount >= 0 || b.own || b.internal || b.kind === 'banka' || b.cat === 'gotovina' || isPerson(b)) continue;
+    const left = netOut(b);
+    const days = day - dayNo(b.date);
+    if (left < t.amount || days < -3 || days > 45) continue;
+    const share = [1, 2, 3, 4, 5].find((n) => Math.abs(-b.amount / n - t.amount) <= (n === 1 ? 0 : 100)); // cel znesek ali enak del
+    let score = -Math.abs(days) / 4 + Math.min(10, t.amount / left * 10);
+    if (left === t.amount) score += 60;
+    else if (share === 1) score += 50;
+    else if (share) score += 30 / share;
+    out.push({ t: b, left, exact: left === t.amount, share: share > 1 ? share : 0, score });
+  }
+  return out.sort((a, b) => b.score - a.score || b.left - a.left);
+}
+
+// ---------- mešan prodajalec (bencin in drobnarije) ----------
+const PUMPS = ['MOL', 'PETROL', 'OMV', 'SHELL', 'CRODUX', 'TIFON', 'LUKOIL', 'AGIP', 'ARAL', 'INA'];
+export function mixedOpen(txs, done = []) {
+  const seen = new Set(done);
+  const out = [];
+  for (const brand of PUMPS) {
+    if (seen.has(`mesano:${brand}`)) continue;
+    const list = txs.filter((t) => t.amount < 0 && t.cat === 'avto' && !t.manualCat && !t.splits?.length && ` ${normText(t.display)} `.includes(` ${brand} `));
+    const small = list.filter((t) => -t.amount <= 2000);
+    if (list.length < 8 || small.length < 4 || small.length < list.length * 0.3 || list.length - small.length < 2) continue;
+    // Meja leži v največji vrzeli med drobnimi zneski in gorivom; če se da, 20 €, sicer sredina vrzeli na 5 € natančno.
+    const a = list.map((t) => -t.amount).sort((x, y) => x - y);
+    let limit = 2000;
+    let gap = 0;
+    for (let i = 1; i < a.length; i++) {
+      const [lo, hi] = [a[i - 1], a[i]];
+      if (lo < 500 || lo > 2500 || hi - lo <= gap) continue;
+      const cut = lo < 2000 && hi > 2000 ? 2000 : Math.round((lo + hi) / 1000) * 500;
+      if (cut < lo || cut >= hi || cut < 1000 || cut > 3000) continue;
+      gap = hi - lo;
+      limit = cut;
+    }
+    out.push({ brand, list, limit });
+  }
+  return out;
 }
 
 // ---------- prihajajoča plačila ----------

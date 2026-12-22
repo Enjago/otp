@@ -10,16 +10,19 @@ import {
   buildMonthIndex, monthStats as calcMonth, merchants, detectRecurring, groupKey, displayName,
   parts, claudeExport, parseClaudeRules, addMonths,
   usefulPeriods, periodRange, periodAnalysis, topTransactions, merchantsInCategory, periodInsights,
-  markInternal, ownTargets, quickGroups, missingMonths, isPerson, notSpend,
+  markInternal, ownTargets, quickGroups, missingMonths, isPerson, notSpend, monthOf, netOut,
 } from './insights.js';
-import { drivers, balances, monthEnd, integrity, alerts, upcoming, suggester, usualByCat, roundLimit, searcher } from './uvidi.js';
-import { driversCard, alertsCard, upcomingCard, integrityList, newsBody } from './uvidi-ui.js';
+import {
+  drivers, balances, monthEnd, integrity, alerts, upcoming, suggester, usualByCat, roundLimit, searcher,
+  whereLeft, ownOpen, refundsOpen, refundTargets, mixedOpen,
+} from './uvidi.js';
+import { driversCard, alertsCard, upcomingCard, integrityList, newsBody, tasksCard, leftCard } from './uvidi-ui.js';
 import { coverage } from './analitika.js';
 import { decodePdfBase64, isIban, normIban, analyzeImport, fixCardRows, periodFromTx } from './uvoz.js';
 import * as db from './db.js';
 import { renderAnalitika } from './analitika-ui.js';
 
-const VERSION = '3.0.0';
+const VERSION = '3.1.0';
 const DATA_VERSION = 4; // 3: nakupi s kartico prek »OTP BANKA« niso več bančni stroški; 4: en priliv pojasni en prenos, dodatne besede
 const TITLES = { pregled: 'Pregled', analiza: 'Analiza', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
 const BACKUP_DAYS = 30;
@@ -314,7 +317,7 @@ async function init() {
 function showNews(news) {
   const dlg = $('#txdlg');
   mount(dlg, h('form', { method: 'dialog', class: 'sheet-body' },
-    h('h2', { id: 'txdlg-title' }, 'Novo v Porabi 3.0'),
+    h('h2', { id: 'txdlg-title' }, 'Novo v Porabi 3'),
     newsBody(news),
     h('div', { class: 'sheet-actions' }, h('button', { class: 'btn primary', value: 'ok', type: 'submit' }, 'V redu')),
   ));
@@ -592,6 +595,7 @@ function spark(series) {
 function changeBadge(ch) {
   if (!ch) return h('span', { class: 'chg flat' }, '–');
   if (ch.isNew) return h('span', { class: 'chg up', title: ch.label }, 'novo');
+  if (ch.once) return h('span', { class: 'chg flat', title: 'En sam mesec odstopa, to ni trend.' }, 'enkratno');
   const p = Math.round(ch.pct * 100);
   if (Math.abs(p) < 5) return h('span', { class: 'chg flat', title: ch.label }, '≈ enako');
   return h('span', { class: `chg ${p > 0 ? 'up' : 'down'}`, title: ch.label }, `${p > 0 ? '↑' : '↓'} ${Math.abs(p)} %`);
@@ -631,12 +635,15 @@ function renderPregled() {
   const maxExp = Math.max(1, ...st.exp.map((e) => e.v));
   const maxInc = Math.max(1, ...st.inc.map((e) => e.v));
   const maxInv = Math.max(1, ...st.inv.map((e) => e.v));
-  const catRow = (e, total, max, noCat = 'Nerazvrščeno') => h('button', { class: `catrow${e.id === null ? ' unc' : ''}`, type: 'button', onclick: () => openTxFilter({ cat: e.id }) },
+  const gross = st.exp.reduce((a, e) => a + Math.max(0, e.v), 0); // deleži od dejanskih stroškov, brez kategorij v plusu
+  const catRow = (e, total, max, noCat = 'Nerazvrščeno') => (e.v < 0 ? h('button', { class: 'catrow', type: 'button', onclick: () => openTxFilter({ cat: e.id }) },
+    h('span', { class: 'catname' }, catName(e.id)), h('span', { class: 'catval post' }, money(e.v)),
+    h('span', { class: 'plusnote muted small' }, 'Dobil si nazaj več, kot si dal.')) : h('button', { class: `catrow${e.id === null ? ' unc' : ''}`, type: 'button', onclick: () => openTxFilter({ cat: e.id }) },
     h('span', { class: 'catname' }, e.id === null ? noCat : catName(e.id)),
     h('span', { class: 'catval' }, money(e.v)),
     h('span', { class: 'bar' }, h('span', { class: 'fill', style: { width: `${Math.min(100, Math.max(1.5, (e.v / max) * 100))}%` } })),
     h('span', { class: 'catpct muted' }, total > 0 ? `${Math.round((e.v / total) * 100)} %` : ''),
-  );
+  ));
 
   const limited = S.cats.filter((c) => c.type === 'odhodek' && c.limit > 0);
   const spentBy = Object.fromEntries(st.exp.map((e) => [e.id, e.v]));
@@ -661,7 +668,7 @@ function renderPregled() {
       h('span', { class: 'catname' }, m.name), h('span', { class: 'muted small' }, `${m.count}×`), h('span', { class: 'catval' }, money(m.spend)))))),
   ) : null;
 
-  const attention = alerts(S.tx, S.month, { catMap: S.catMap, aliases: aliases(), recurring: recurring(), done: S.meta.alertsDone || [] });
+  const attention = alerts(S.tx, S.month, { catMap: S.catMap, aliases: aliases(), recurring: recurring(), done: doneIds() });
 
   mount(root,
     installHint(),
@@ -674,14 +681,10 @@ function renderPregled() {
         compare ? h('span', { class: 'kpis-sub muted small' }, compare) : null,
         st.spreadUsed ? h('span', { class: 'kpis-sub muted small' }, 'Vključuje dele stroškov, ki si jih razdelil na več mesecev.') : null),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Prihodki'), h('span', { class: 'kpiv' }, money(st.income))),
-      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Ostane'), h('span', { class: `kpiv ${net < 0 ? 'neg' : 'pos'}` }, signed(net)),
-        st.invest ? h('span', { class: 'kpis-sub muted small' }, `na stran ${money(st.invest)}`) : null),
-      balanceKpi(),
+      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Ostane'), h('span', { class: `kpiv ${net < 0 ? 'neg' : 'pos'}` }, signed(net))),
     ),
-    st.unc ? h('button', { class: 'callout', type: 'button', onclick: () => openQuick('unc') },
-      h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '!'),
-      h('span', {}, h('strong', {}, `${txWord(st.unc)} brez kategorije.`), ' Tapni za hitro razvrščanje po prejemnikih.'),
-    ) : null,
+    tasksCard(S.month, monthTasks(st)),
+    leftPanel([S.month], monthEnd(bal(), S.month)),
     alertsCard(attention, {
       all: S.alertsAll,
       onAll: () => { S.alertsAll = true; renderPregled(); },
@@ -689,12 +692,10 @@ function renderPregled() {
       onDone: doneAlert,
     }),
     driversCard(dr, { catName, monthsLabel: prevText, onCat: (cat) => openTxFilter({ cat }) }),
-    missingHint(),
-    ownHint(S.month),
     limitsCard,
     h('div', { class: 'card' },
       h('h3', {}, 'Poraba po kategorijah'),
-      st.exp.length ? h('div', { class: 'catlist' }, st.exp.map((e) => catRow(e, st.spend, maxExp))) : h('p', { class: 'muted' }, 'Ta mesec ni odlivov.'),
+      st.exp.length ? h('div', { class: 'catlist' }, st.exp.map((e) => catRow(e, gross, maxExp))) : h('p', { class: 'muted' }, 'Ta mesec ni odlivov.'),
     ),
     recCard,
     topCard,
@@ -704,20 +705,40 @@ function renderPregled() {
   );
 }
 
-// Stanje na računih ob koncu meseca (iz tekočega stanja v izpiskih).
-function balanceKpi() {
-  const me = monthEnd(bal(), S.month);
-  if (!me) return null;
-  const sub = me.per.length > 1 ? me.per.map((x) => `${accountName(x.account)} ${money(x.v)}`).join(' · ') : '';
-  const lack = me.missing.length ? `brez: ${me.missing.map(accountName).join(', ')}` : '';
-  return h('button', { class: 'kpi tap wide', type: 'button', onclick: () => { drill('analiza', () => { S.an.account = null; }); $('#an-stanje')?.scrollIntoView(); } },
-    h('span', { class: 'kpil' }, `Stanje ${shortDate(me.date)}`), h('span', { class: `kpiv${me.sum < 0 ? ' neg' : ''}` }, money(me.sum)),
-    sub || lack ? h('span', { class: 'kpis-sub muted small' }, [sub, lack].filter(Boolean).join(' · ')) : null);
+// Kaj je v mesecu še odprto. Vsaka vrstica odpre kratek postopek; ko je vse urejeno, ostane samo kljukica.
+const doneIds = () => S.meta.alertsDone || [];
+function monthTasks(st) {
+  const out = [];
+  if (st.unc) out.push({ id: 'unc', icon: '?', title: `${txWord(st.unc)} brez kategorije`, go: () => openQuick('unc') });
+  const back = refundsOpen(S.tx, S.month, { done: doneIds() });
+  if (back.length) out.push({ id: 'vracila', icon: '↩', title: `Od ljudi si dobil ${money(back.reduce((a, t) => a + t.amount, 0))}`, text: 'Si jim kaj kupil? Poveži z nakupom, da se šteje samo tvoj del.', go: () => openRefunds(S.month) });
+  const own = ownOpen(S.tx, S.catMap, doneIds());
+  if (own.length) out.push({ id: 'racuni', icon: '⇄', title: `${money(own.reduce((a, x) => a + x.out - x.back, 0))} si dal na svoje druge račune`, text: 'Tam varčuješ ali porabljaš? Od tega je odvisno, koliko ti res ostane.', go: () => openOwn() });
+  for (const m of mixedOpen(S.tx, doneIds())) {
+    const small = m.list.filter((t) => -t.amount <= m.limit).length;
+    out.push({ id: `mesano-${m.brand}`, icon: '≠', title: `${m.brand}: ${small} od ${m.list.length} nakupov je do ${money(m.limit)}`, text: 'To verjetno ni gorivo. Daj jih v svojo kategorijo, tudi za naprej.', go: () => openMixed(m) });
+  }
+  const mm = missingNow();
+  if (mm.length) out.push({ id: 'manjka', icon: '↓', title: mm.map((x) => `${accountName(x.account)}: ${plural(x.missing.length, 'manjka', 'manjkata', 'manjkajo', 'manjka')} ${x.missing.length} ${plural(x.missing.length, 'izpisek', 'izpiska', 'izpiski', 'izpiskov')}`).join(' · '), text: mm.map((x) => x.missing.slice(-2).map(monthName).join(', ')).join(' · '), go: () => drill('uvoz') });
+  return out;
+}
+
+function leftPanel(range, balance = null) {
+  const w = whereLeft(S.tx, index(), range, S.catMap);
+  const open = new Set(ownOpen(S.tx, S.catMap, doneIds()).map((x) => x.key));
+  w.others = w.others.map((x) => ({ ...x, open: open.has(x.key) }));
+  return leftCard(w, {
+    ownName: (key, v) => (/^[A-Z]{2}\d{2}/.test(key) ? `${v > 0 ? 'Na' : 'S'} tvoj${v > 0 ? '' : 'ega'} račun${v > 0 ? '' : 'a'} ••••${key.slice(-4)}` : v > 0 ? 'Flik samemu sebi' : 'Flik od samega sebe'),
+    balance,
+    onAccount: () => { drill('analiza', () => { S.an.account = null; }); $('#an-stanje')?.scrollIntoView(); },
+    onOwn: () => openOwn(true),
+    undecided: w.others.filter((x) => x.open && x.v > 0).reduce((a, x) => a + x.v, 0),
+  });
 }
 
 async function doneAlert(a) {
   const before = S.meta.alertsDone || [];
-  await saveMeta('alertsDone', [...before, a.id].slice(-500));
+  await saveMeta('alertsDone', [...before, a.id].slice(-3000));
   render();
   toast('Ne bo se več pokazalo', { label: 'Razveljavi', fn: async () => { await saveMeta('alertsDone', before); render(); } });
 }
@@ -732,28 +753,6 @@ function dataBanner() {
   );
 }
 
-function missingHint() {
-  const mm = missingNow();
-  if (!mm.length) return null;
-  const n = mm.reduce((a, x) => a + x.missing.length, 0);
-  const what = mm.map((x) => `${accountName(x.account)}: ${x.missing.slice(-2).map(monthName).join(', ')}${x.missing.length > 2 ? ` in še ${x.missing.length - 2}` : ''}`).join(' · ');
-  return h('button', { class: 'hint wide', type: 'button', onclick: () => drill('uvoz') },
-    h('p', {}, h('strong', {}, `${plural(n, 'Manjka', 'Manjkata', 'Manjkajo', 'Manjka')} ${n} ${plural(n, 'izpisek', 'izpiska', 'izpiski', 'izpiskov')}. `), what),
-    h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'));
-}
-
-// Koliko je šlo ta mesec na tvoje druge račune, katerih izpiskov še nisi uvozil.
-function ownHint(month) {
-  const ot = ownTargets(S.tx.filter((t) => t.month === month), S.catMap);
-  const sum = ot.accounts.reduce((a, x) => a + x.total, 0) + ot.flik.total;
-  if (sum <= 0) return null;
-  const parts2 = ot.accounts.map((a) => `••••${a.iban.slice(-4)}: ${money(a.total)}`);
-  if (ot.flik.total) parts2.push(`Flik sebi: ${money(ot.flik.total)}`);
-  return h('button', { class: 'hint wide', type: 'button', onclick: () => { drill('nastavitve'); $('#set-accounts')?.scrollIntoView(); } },
-    h('p', {}, h('strong', {}, `${money(sum)} je šlo na tvoje druge račune`), ` (${parts2.join(', ')}). Če si s tem kupoval, uvozi izpisek tistega računa. Če varčuješ, to označi tukaj.`),
-    h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'),
-  );
-}
 
 function trendCard() {
   const ms = months();
@@ -805,7 +804,7 @@ function renderPeriod(root) {
   const rec = recurring().filter((r) => !r.hidden && r.status === 'aktivno');
   const topM = merchants(S.tx, { aliases: aliases(), catMap: S.catMap, scope: (t) => range.includes(t.month) }).filter((m) => m.spend > 0);
   const uncTx = S.tx.filter((t) => range.includes(t.month) && txMatchesCat(t, null)).length;
-  const ins = periodInsights(pa, { names: cn, fmt: money, monthName, topMerchant: topM[0] || null, recurringMonthly: rec.reduce((a, r) => a + r.monthly, 0), uncTx });
+  const ins = periodInsights(pa, { names: cn, fmt: money, monthName, recurringMonthly: rec.reduce((a, r) => a + r.monthly, 0), uncTx });
 
   const chips = h('div', { class: 'chips' }, periods.map(([k, label]) => h('button', {
     class: `chip${S.period === k ? ' on' : ''}`,
@@ -837,7 +836,7 @@ function renderPeriod(root) {
   const catRows = pa.categories.map((c) => h('button', { class: `trow${c.id === null ? ' unc' : ''}`, type: 'button', onclick: () => openCategory(c.id, range) },
     h('span', { class: 'tname' }, cn(c.id)),
     h('span', { class: 'ttotal' }, money(c.total)),
-    h('span', { class: 'tmeta' }, `${money(c.avg)}/mes. · ${Math.round((c.total / Math.max(1, pa.spend)) * 100)} %`),
+    h('span', { class: 'tmeta' }, c.total < 0 ? 'dobil si nazaj več, kot si dal' : `${money(c.avg)}/mes. · ${Math.round((c.total / Math.max(1, pa.spend)) * 100)} %`),
     spark(c.series),
     changeBadge(c.change),
   ));
@@ -854,8 +853,8 @@ function renderPeriod(root) {
       h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Povprečna poraba na mesec'), h('span', { class: 'kpiv' }, money(pa.avgSpend))),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Skupaj porabljeno'), h('span', { class: 'kpiv' }, money(pa.spend))),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, pa.avgNet < 0 ? 'Primanjkljaj na mesec' : pa.rate === null ? 'Ostane na mesec' : `Ostane na mesec · ${Math.round(pa.rate * 100)} %`), h('span', { class: `kpiv ${pa.avgNet < 0 ? 'neg' : 'pos'}` }, signed(pa.avgNet))),
-      pa.invest ? h('div', { class: 'kpi wide' }, h('span', { class: 'kpil' }, 'Na stran (varčevanje, investicije)'), h('span', { class: 'kpiv' }, money(pa.invest)), h('span', { class: 'kpis-sub muted small' }, `${money(Math.round(pa.invest / Math.max(1, pa.n)))} na mesec, ne šteje v porabo`)) : null,
     ),
+    leftPanel(range.filter((m) => ms.includes(m))),
     ins.length ? h('div', { class: 'card' }, h('h3', {}, 'Ugotovitve'), h('div', { class: 'insights' }, ins.map(insightRow))) : null,
     h('div', { class: 'card' },
       h('h3', {}, 'Poraba po mesecih'),
@@ -887,7 +886,7 @@ function renderPeriod(root) {
       h('ol', { class: 'toplist' }, topTx.map((t) => h('li', {}, h('button', { type: 'button', class: 'toprow', onclick: () => openTx(t) },
         h('span', { class: 'catname' }, nameOf(t), h('span', { class: 'muted small block' }, `${shortDate(t.date)} ${t.date.slice(0, 4)} · ${t.splits?.length ? 'razdeljeno' : catName(t.cat)}`)),
         h('span', {}),
-        h('span', { class: 'catval' }, money(-t.amount)))))),
+        h('span', { class: 'catval' }, money(netOut(t))))))),
     ) : null,
   );
 }
@@ -946,13 +945,13 @@ function txList() {
   const f = S.filter;
   const al = aliases();
   const accs = accountsList();
-  let list = S.tx.filter((t) => f.all || t.month === S.month);
+  let list = S.tx.filter((t) => f.all || monthOf(t) === S.month); // vračilo je pri nakupu, ki ga vrača
   if (f.cat !== undefined) list = list.filter((t) => txMatchesCat(t, f.cat));
   if (f.gkey) list = list.filter((t) => groupKey(t, al) === f.gkey);
   if (f.tag) list = list.filter((t) => (t.tags || []).includes(f.tag));
   if (f.q.trim()) {
     const hit = searcher(f.q);
-    list = list.filter((t) => hit(t, [t.display, nameOf(t), t.name, t.opis, t.ref, catName(t.cat), ...(t.splits || []).map((p) => catName(p.cat)), ...(t.tags || []), accs.length > 1 ? accountName(t.account) : ''].join(' ')));
+    list = list.filter((t) => hit(t, [t.display, nameOf(t), t.link?.display, t.name, t.opis, t.ref, catName(t.cat), ...(t.splits || []).map((p) => catName(p.cat)), ...(t.tags || []), accs.length > 1 ? accountName(t.account) : ''].join(' ')));
   }
   if (S.txSort === 'znesek') list.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount) || b.date.localeCompare(a.date));
   else list.sort((a, b) => b.date.localeCompare(a.date) || b.order - a.order);
@@ -1042,6 +1041,8 @@ function renderTx() {
             byAmount ? h('span', { class: 'txdate' }, `${shortDate(t.date)} ${t.date.slice(0, 4)}`) : null,
             h('span', { class: `tag${unc ? ' warn' : ''}` }, split ? `Razdeljeno na ${split} ${plural(split, 'del', 'dela', 'dele', 'delov')}` : catName(t.cat)),
             t.spread > 1 ? h('span', { class: 'tag' }, `÷${t.spread} mes.`) : null,
+            t.link ? h('span', { class: 'tag tagchip' }, `↩ ${t.link.display}`) : null,
+            t.back ? h('span', { class: 'tag tagchip' }, netOut(t) ? `tvoj del ${money(netOut(t))}` : 'v celoti vrnjeno') : null,
             multiAcc && t.account !== main ? h('span', { class: 'tag acc' }, accountName(t.account)) : null,
             (t.tags || []).map((tg) => h('span', { class: 'tag tagchip' }, `#${tg}`)),
             multiAcc || byAmount ? null : h('span', { class: 'txkind' }, KIND_LABEL[t.kind] || '')),
@@ -1099,9 +1100,220 @@ function catGrid(onPick, { current = null, suggested = null, skip = [] } = {}) {
     TYPES.map((type) => {
       const cs = S.cats.filter((c) => c.type === type && !skip.includes(c.id));
       return cs.length ? h('div', { class: 'qgroup' }, h('span', { class: 'qlabel' }, label[type]),
-        h('div', { class: 'qgrid' }, cs.map((c) => h('button', { type: 'button', class: `qcat${c.id === current ? ' on' : ''}`, onclick: () => onPick(c.id) }, c.name)))) : null;
+        h('div', { class: 'qgrid' }, cs.map((c) => h('button', { type: 'button', class: `qcat${c.id === current ? ' on' : ''}`, onclick: () => onPick(c.id) }, c.name)),
+        type === 'odhodek' ? h('button', { type: 'button', class: 'qcat new', onclick: async () => { const id = await askNewCat(); if (id) onPick(id); } }, '+ Nova') : null)) : null;
     }),
   ];
+}
+
+// Nova kategorija stroškov med razvrščanjem; vrne njen ID (ali ID obstoječe z istim imenom).
+async function askNewCat(suggest = '') {
+  const name = (prompt('Ime nove kategorije:', suggest) || '').trim();
+  if (!name) return null;
+  const same = S.cats.find((c) => c.name.toLowerCase() === name.toLowerCase());
+  if (same) return same.id;
+  const snap = snapshot();
+  const c = { id: `c:${uid()}`, name, type: 'odhodek', order: Math.max(0, ...S.cats.map((x) => x.order ?? 0)) + 1 };
+  setCats([...S.cats, c]);
+  return (await persist([{ store: 'cats', put: [c] }], snap)) ? c.id : null;
+}
+
+// ---------- vračila: Flik od prijatelja za nakup, ki si ga plačal ti ----------
+const markDone = (ids) => {
+  S.meta.alertsDone = [...new Set([...doneIds(), ...ids])].slice(-3000);
+  return { store: 'meta', put: [{ k: 'alertsDone', v: S.meta.alertsDone }] };
+};
+function targetBtn(x, amount, onPick) {
+  const left = x.left - amount;
+  const note = x.exact ? 'isti znesek' : x.share === 2 ? 'polovica nakupa' : x.share ? `${x.share}. del nakupa` : `tvoj del bo ${money(left)}`;
+  return h('button', { type: 'button', class: `pickrow${x.exact ? ' best' : ''}`, onclick: () => onPick(x.t) },
+    h('span', { class: 'picknm' }, nameOf(x.t), h('span', { class: 'muted small block' }, `${shortDate(x.t.date)} · ${note}`)),
+    h('span', { class: 'pickamt' }, money(x.left)));
+}
+
+// only: ena sama transakcija (iz podrobnosti), sicer gre po vrsti čez vse prilive od ljudi v mesecu.
+function openRefunds(ym, only = null) {
+  const dlg = $('#txdlg');
+  const st = { skip: new Set(), undo: null, done: 0 };
+  const queue = () => (only ? S.tx.filter((t) => t.id === only && !t.refundOf) : refundsOpen(S.tx, ym, { done: doneIds() }).filter((t) => !st.skip.has(t.id)));
+  const finish = () => {
+    dlg.close();
+    render();
+    if (st.done) toast(`Povezano: ${st.done} ${plural(st.done, 'vračilo', 'vračili', 'vračila', 'vračil')}`);
+  };
+  const act = async (change, text) => {
+    const snap = snapshot();
+    const { ops = [], linked = 0 } = change();
+    const changed = recategorize();
+    if (await persist([...ops, { store: 'tx', put: [...new Set([...S.tx.filter((t) => st.now?.has(t.id)), ...changed])] }], snap)) {
+      st.done += linked;
+      st.undo = { snap, text, linked };
+    }
+    st.now = null;
+    step();
+  };
+  const undo = async () => {
+    const u = st.undo;
+    st.undo = null;
+    try {
+      await whileBusy(() => db.commit(fullOps(u.snap)));
+      useSnapshot(u.snap);
+      st.done -= u.linked;
+    } catch (err) {
+      toast(`Razveljavitev ni uspela: ${err?.message || err}`);
+    }
+    step();
+  };
+  function step() {
+    const list = queue();
+    const t = list[0];
+    if (!t) return finish();
+    const all = refundTargets(S.tx, t);
+    const link = (buy) => act(() => {
+      st.now = new Set([t.id]);
+      t.refundOf = buy.id;
+      return { linked: 1 };
+    }, `${nameOf(t)} → ${nameOf(buy)}`);
+    const main = all[0] && S.catMap[all[0].t.cat] ? all[0].t.cat : null;
+    mount(dlg, h('div', { class: 'sheet-body' },
+      only ? null : h('p', { class: 'muted small qprog' }, `Še ${list.length} ${plural(list.length, 'priliv', 'priliva', 'prilivi', 'prilivov')} od ljudi`),
+      st.undo ? h('div', { class: 'qundo' }, h('span', {}, st.undo.text), h('button', { class: 'linkbtn small', type: 'button', onclick: undo }, 'Razveljavi')) : null,
+      h('div', { class: 'sheet-head' }, h('div', {}, h('h2', { id: 'txdlg-title' }, nameOf(t)), h('p', { class: 'muted small' }, fmtDate(t.date), t.opis && t.opis !== t.display ? ` · ${t.opis}` : '')), h('span', { class: 'bigamt pos' }, signed(t.amount))),
+      h('div', {}, h('h3', {}, 'Kateri nakup ti je vrnil?'),
+        all.length ? h('div', { class: 'picks' }, all.slice(0, 4).map((x) => targetBtn(x, t.amount, link))) : h('p', { class: 'muted small' }, 'V zadnjih 45 dneh pred tem ni nakupa, ki bi bil dovolj velik.'),
+        all.length > 4 ? h('details', { class: 'more' }, h('summary', {}, `Drugi nakupi (${all.length - 4})`), h('div', { class: 'picks' }, all.slice(4, 40).map((x) => targetBtn(x, t.amount, link)))) : null),
+      only ? h('div', { class: 'sheet-actions' }, h('button', { class: 'btn', type: 'button', onclick: finish }, 'Zapri')) : [
+        list.length > 1 && main ? h('button', { class: 'linkbtn small left', type: 'button', onclick: () => act(() => {
+          st.now = new Set(list.map((x) => x.id));
+          for (const x of list) x.manualCat = main;
+          return {};
+        }, `${list.length} prilivov → ${catName(main)}`) }, `Ne vem več: vseh ${list.length} odštej kar od »${catName(main)}«`) : null,
+        h('div', { class: 'sheet-actions sticky' },
+          h('button', { class: 'btn', type: 'button', onclick: finish }, 'Končaj'),
+          h('button', { class: 'btn', type: 'button', onclick: () => act(() => ({ ops: [markDone([`vracilo:${t.id}`])] }), `${nameOf(t)}: ni za nakup`) }, 'Ni za nakup'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { st.skip.add(t.id); step(); } }, 'Preskoči')),
+      ],
+    ));
+    dlg.scrollTop = 0;
+    if (!dlg.open) dlg.showModal();
+  }
+  step();
+}
+
+async function unlinkRefund(id) {
+  const t = S.tx.find((x) => x.id === id);
+  if (!t) return;
+  const snap = snapshot();
+  delete t.refundOf;
+  const changed = recategorize();
+  if (!(await persist([{ store: 'tx', put: [...new Set([t, ...changed])] }], snap))) return;
+  $('#txdlg').close();
+  render();
+  toast('Povezava odstranjena', undoTo(snap));
+}
+
+// ---------- moji drugi računi: varčevanje ali poraba ----------
+function openOwn(all = false) {
+  const dlg = $('#txdlg');
+  // Tudi že določeni računi, da se odločitev lahko spremeni.
+  const rows = () => {
+    const open = ownOpen(S.tx, S.catMap, all ? [] : doneIds());
+    const have = new Set(open.map((x) => x.key));
+    const set = all ? S.rules.filter((r) => r.op === 'iban' && !have.has(r.value)).map((r) => {
+      const l = S.tx.filter((t) => t.own && (t.cpIban || (t.kind === 'takojsnje' ? t.phone || 'flik' : '')) === r.value && !t.internal);
+      return { key: r.value, flik: !/^[A-Z]{2}\d{2}/.test(r.value), label: '', out: -l.filter((t) => t.amount < 0).reduce((a, t) => a + t.amount, 0), back: l.filter((t) => t.amount > 0).reduce((a, t) => a + t.amount, 0), n: l.length, rule: r };
+    }).filter((x) => x.n) : [];
+    return [...open, ...set];
+  };
+  const choose = async (x, mode) => {
+    const snap = snapshot();
+    const old = S.rules.filter((r) => r.op === 'iban' && r.value === x.key);
+    S.rules = S.rules.filter((r) => !old.includes(r));
+    const ops = [{ store: 'rules', del: old.map((r) => r.id), put: [] }];
+    if (mode === 'nic') ops.push(markDone([`racun:${x.key}`]));
+    else {
+      const id = mode === 'stran' ? 'varcevanje' : 'kartice';
+      let cat = S.cats.find((c) => c.id === id) || (mode === 'stran' ? S.cats.find((c) => c.type === 'investicija') : null);
+      if (!cat) {
+        cat = { ...DEFAULT_CATEGORIES.find((c) => c.id === id), order: Math.max(0, ...S.cats.map((c) => c.order ?? 0)) + 1 };
+        setCats([...S.cats, cat]);
+        ops.push({ store: 'cats', put: [cat] });
+      }
+      const rule = { id: `u:${uid()}`, op: 'iban', value: x.key, cat: cat.id, src: 'uporabnik', created: new Date().toISOString() };
+      S.rules.push(rule);
+      ops[0].put.push(rule);
+    }
+    const changed = recategorize();
+    if (!(await persist([...ops, { store: 'tx', put: changed }], snap))) return;
+    render();
+    const rest = all ? rows() : ownOpen(S.tx, S.catMap, doneIds());
+    if (rest.length && !all) paint();
+    else dlg.close();
+    toast({ stran: 'Šteje kot varčevanje', poraba: 'Šteje kot poraba', nic: 'Ostane samo prenos' }[mode], undoTo(snap));
+  };
+  const now = (x) => (x.rule ? (S.catMap[x.rule.cat]?.type === 'investicija' ? 'stran' : 'poraba') : doneIds().includes(`racun:${x.key}`) ? 'nic' : null);
+  function paint() {
+    const list = rows();
+    if (!list.length) {
+      if (dlg.open) dlg.close();
+      toast('Ni nakazil na druge tvoje račune.');
+      return;
+    }
+    mount(dlg, h('div', { class: 'sheet-body' },
+      h('div', { class: 'sheet-head' }, h('div', {}, h('h2', { id: 'txdlg-title' }, 'Tvoji drugi računi'), h('p', { class: 'muted small' }, 'Teh izpiskov ni v aplikaciji, zato mora vedeti, kaj se tam dogaja z denarjem. Velja za nazaj in naprej.'))),
+      list.map((x) => h('div', { class: 'ownbox' },
+        h('div', { class: 'ownhead' }, h('strong', {}, x.flik ? 'Flik samemu sebi' : `Račun ••••${x.key.slice(-4)}`, x.label ? h('span', { class: 'muted small block' }, x.label) : null),
+          h('span', { class: 'ownsum' }, money(x.out - x.back), h('span', { class: 'muted small block' }, x.back ? `poslano ${money(x.out)}, vrnjeno ${money(x.back)}` : `${x.n}×`))),
+        h('div', { class: 'ownacts' }, [['stran', 'Varčujem'], ['poraba', 'Tam porabljam'], ['nic', 'Nekaj vmes']].map(([m, label]) => h('button', { class: `btn small${now(x) === m ? ' primary' : ''}`, type: 'button', onclick: () => choose(x, m) }, label))))),
+      h('p', { class: 'muted small' }, '»Tam porabljam« šteje nakazilo kot porabo. Če kasneje uvoziš izpisek tega računa, štejejo namesto tega pravi nakupi – nič ne bo šteto dvakrat.'),
+      h('div', { class: 'sheet-actions' }, h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, 'Zapri')),
+    ));
+    if (!dlg.open) dlg.showModal();
+  }
+  paint();
+}
+
+// ---------- mešan prodajalec: drobni nakupi na črpalki niso gorivo ----------
+function openMixed(m) {
+  const dlg = $('#txdlg');
+  const st = { limit: m.limit };
+  const pick = async (cat) => {
+    const snap = snapshot();
+    const old = S.rules.filter((r) => r.op === 'do' && r.value === m.brand).map((r) => r.id);
+    const rule = { id: `u:${uid()}`, op: 'do', value: m.brand, max: st.limit, cat, src: 'uporabnik', created: new Date().toISOString() };
+    S.rules = S.rules.filter((r) => !old.includes(r.id)).concat(rule);
+    const changed = recategorize();
+    if (!(await persist([{ store: 'rules', put: [rule], del: old }, { store: 'tx', put: changed }], snap))) return;
+    dlg.close();
+    render();
+    toast(`${m.brand} do ${money(st.limit)} → ${catName(cat)}: ${txWord(changed.length)}`, undoTo(snap));
+  };
+  function paint() {
+    const small = m.list.filter((t) => -t.amount <= st.limit);
+    const big = m.list.filter((t) => -t.amount > st.limit);
+    const tot = (l) => -l.reduce((a, t) => a + t.amount, 0);
+    mount(dlg, h('div', { class: 'sheet-body' },
+      h('div', { class: 'sheet-head' }, h('div', {}, h('h2', { id: 'txdlg-title' }, `${m.brand}: kaj ni gorivo?`), h('p', { class: 'muted small' }, 'Z izpiska se vidi samo znesek. Drobni nakupi so verjetno cigareti, kava ali kaj podobnega.'))),
+      h('div', { class: 'chips', role: 'group', 'aria-label': 'Meja' }, [...new Set([1000, 1500, 2000, 2500, 3000, m.limit])].sort((a, b) => a - b).map((v) => h('button', { class: `chip${v === st.limit ? ' on' : ''}`, type: 'button', 'aria-pressed': String(v === st.limit), onclick: () => { st.limit = v; paint(); } }, `do ${v / 100} €`))),
+      h('div', { class: 'mixbox' },
+        h('div', {}, h('span', { class: 'muted small' }, 'Drobno'), h('strong', {}, money(tot(small))), h('span', { class: 'muted small' }, `${small.length} ${plural(small.length, 'nakup', 'nakupa', 'nakupi', 'nakupov')}`)),
+        h('div', {}, h('span', { class: 'muted small' }, 'Ostane gorivo'), h('strong', {}, money(tot(big))), h('span', { class: 'muted small' }, `${big.length} ${plural(big.length, 'nakup', 'nakupa', 'nakupi', 'nakupov')}`))),
+      h('button', { class: 'btn primary block', type: 'button', disabled: !small.length, onclick: async () => { const id = await askNewCat('Cigareti in drobno'); if (id) pick(id); } }, 'Drobno v novo kategorijo …'),
+      h('details', { class: 'more' }, h('summary', {}, 'Ali v obstoječo'), catGrid(pick, { skip: ['avto'] })),
+      h('p', { class: 'muted small' }, 'Velja za nazaj in za prihodnje izpiske. Če si na istem računu plačal gorivo in cigarete, ostane vse pri gorivu – tak račun lahko razdeliš v transakciji.'),
+      h('div', { class: 'sheet-actions' },
+        h('button', { class: 'btn', type: 'button', onclick: async () => {
+          const snap = snapshot();
+          if (!(await persist([markDone([`mesano:${m.brand}`])], snap))) return;
+          dlg.close();
+          render();
+          toast('Ne bom več spraševal', undoTo(snap));
+        } }, 'Vse je za avto'),
+        h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, 'Zapri')),
+    ));
+    if (!dlg.open) dlg.showModal();
+  }
+  paint();
 }
 
 // Iste transakcije v trenutnem seznamu (po razveljavitvi ali neuspelem shranjevanju so v S.tx novi objekti).
@@ -1379,7 +1591,16 @@ function openTx(t) {
     ),
   );
 
+  // Vračila: povezava z nakupom in koliko je od nakupa ostalo tebi.
+  const canBack = t.amount > 0 && !t.own && !t.internal && !t.refundOf && (isPerson(t) || t.kind === 'drugo');
+  const backs = t.back ? S.tx.filter((x) => x.refundOf === t.id) : [];
+  if (t.link) select.disabled = applyAll.disabled = true;
+  const linkBox = t.link ? h('div', { class: 'hint' }, h('p', {}, h('strong', {}, 'Vračilo za nakup: '), `${t.link.display}, ${fmtDate(t.link.date)}. Kategorijo in mesec prevzame od nakupa.`), h('button', { class: 'btn small', type: 'button', onclick: () => unlinkRefund(t.id) }, 'Prekini'))
+    : backs.length ? h('div', { class: 'hint col' }, h('p', {}, h('strong', {}, `Tvoj del: ${money(netOut(t))}`)), h('ul', { class: 'setlist compact' }, backs.map((x) => h('li', {}, h('span', {}, `${nameOf(x)}, ${shortDate(x.date)}`), h('span', {}, `vrnil ${money(x.amount)} `, h('button', { class: 'linkbtn small', type: 'button', onclick: () => unlinkRefund(x.id) }, 'Prekini'))))))
+      : canBack ? h('button', { class: 'btn', type: 'button', onclick: () => openRefunds(t.month, t.id) }, '↩ To je vračilo za nakup …') : null;
+
   const srcText = {
+    vracilo: 'Kategorija nakupa, ki ga vrača.',
     rocno: 'Kategorijo si izbral ročno.',
     pravilo: 'Kategorija po tvojem pravilu.',
     privzeto: 'Kategorija po vgrajenem pravilu.',
@@ -1414,6 +1635,7 @@ function openTx(t) {
       h('div', {}, h('h2', { id: 'txdlg-title' }, nameOf(t)), h('p', { class: 'muted small' }, fmtDate(t.date), nameOf(t) !== t.display ? ` · ${t.display}` : '')),
       h('span', { class: `bigamt${t.amount > 0 ? ' pos' : ''}` }, signed(t.amount)),
     ),
+    linkBox,
     h('label', { class: 'field' }, h('span', {}, 'Kategorija'), select),
     ideaBtn,
     h('label', { class: 'check' }, applyAll, h('span', {}, key ? `Uporabi za vse transakcije »${key}« (zdaj in v prihodnje)` : 'Ta transakcija nima prejemnika za pravilo.')),
@@ -2035,7 +2257,7 @@ function renderNastavitve() {
   const ex = claudeExport(S.tx, S.cats, { includeCategorized: S.claudeAll });
   const allBox = h('input', { type: 'checkbox', checked: S.claudeAll ? true : null, onchange: (e) => { S.claudeAll = e.target.checked; renderNastavitve(); } });
   const srcLabel = { uporabnik: '', claude: ' · Claude' };
-  const ruleText0 = (r) => (r.op === 'iban' ? `Nakazila na račun ••••${r.value.slice(-4)}` : `${r.op === 'je' ? 'Prejemnik je' : 'Vsebuje'} »${r.value}«`);
+  const ruleText0 = (r) => (r.op === 'iban' ? (/^[A-Z]{2}\d{2}/.test(r.value) ? `Nakazila na tvoj račun ••••${r.value.slice(-4)}` : 'Flik samemu sebi') : r.op === 'do' ? `»${r.value}« do ${money(r.max)}` : `${r.op === 'je' ? 'Prejemnik je' : 'Vsebuje'} »${r.value}«`);
 
   mount(root,
     h('div', { class: 'card' },
@@ -2145,32 +2367,14 @@ function accountsCard() {
     })) : h('p', { class: 'muted small' }, 'Še ni uvoženega računa z IBAN-om.'),
     orphans.length ? orphanSection(orphans) : null,
     ot.accounts.length || ot.flik.count ? h('div', { class: 'hint col' },
-      h('p', {}, h('strong', {}, 'Denar, ki ga pošiljaš sebi'), '. Če s tega računa kupuješ, prenesi njegove izpiske iz Bank@Net in jih uvozi – prenosi se ne bodo šteli dvakrat. Če gre za varčevanje ali investicije, tapni »Varčevanje« in znesek se pokaže posebej kot denar na stran.'),
+      h('p', {}, h('strong', {}, 'Denar, ki ga pošiljaš sebi'), '. Če s tega računa kupuješ, prenesi njegove izpiske iz Bank@Net in jih uvozi – prenosi se ne bodo šteli dvakrat. Če izpiskov ne boš uvozil, spodaj določi, ali tam varčuješ ali porabljaš.'),
       h('ul', { class: 'setlist compact' },
-        ot.accounts.map((a) => h('li', {}, h('span', {}, `Račun ••••${a.iban.slice(-4)}`, a.label ? h('span', { class: 'muted small block' }, a.label) : null), h('span', { class: 'small' }, `${money(a.total)} · ${a.count}×`, h('button', { class: 'linkbtn small block', type: 'button', onclick: () => markSavings(a) }, 'Varčevanje')))),
+        ot.accounts.map((a) => h('li', {}, h('span', {}, `Račun ••••${a.iban.slice(-4)}`, a.label ? h('span', { class: 'muted small block' }, a.label) : null), h('span', { class: 'small' }, `${money(a.total)} · ${a.count}×`, null))),
         ot.flik.count ? h('li', {}, h('span', {}, 'Takojšnja plačila sebi (Flik)', h('span', { class: 'muted small block' }, 'verjetno na račun pri drugi banki, npr. Revolut')), h('span', { class: 'small' }, `${money(ot.flik.total)} · ${ot.flik.count}×`)) : null,
       ),
     ) : h('p', { class: 'muted small' }, accs.length > 1 ? 'Prenosi med temi računi se samodejno izločijo iz porabe.' : 'Uvoziš lahko tudi izpiske drugih računov ali kartic v isti obliki – prenosi med njimi se ne bodo šteli dvakrat.'),
+    ownOpen(S.tx, S.catMap).length || S.rules.some((r) => r.op === 'iban') ? h('button', { class: 'btn', type: 'button', onclick: () => openOwn(true) }, 'Varčujem ali porabljam?') : null,
   );
-}
-
-// Vsa nakazila na ta svoj račun (tudi prihodnja) gredo v »Varčevanje in investicije«.
-async function markSavings(a) {
-  const snap = snapshot();
-  let cat = S.cats.find((c) => c.id === 'varcevanje') || S.cats.find((c) => c.type === 'investicija');
-  const catPut = [];
-  if (!cat) {
-    cat = { ...DEFAULT_CATEGORIES.find((c) => c.id === 'varcevanje'), order: S.cats.length };
-    catPut.push(cat);
-    setCats([...S.cats, cat]);
-  }
-  const rule = { id: `u:${uid()}`, op: 'iban', value: a.iban, cat: cat.id, src: 'uporabnik', created: new Date().toISOString() };
-  S.rules = S.rules.filter((r) => !(r.op === 'iban' && r.value === a.iban)).concat(rule);
-  const gone = snap.rules.filter((r) => r.op === 'iban' && r.value === a.iban).map((r) => r.id);
-  const changed = recategorize();
-  if (!(await persist([{ store: 'cats', put: catPut }, { store: 'rules', put: [rule], del: gone }, { store: 'tx', put: changed }], snap))) return;
-  render();
-  toast(`${cat.name}: ${txWord(changed.length)}`, undoTo(snap));
 }
 
 // Stari izpiski brez računa (npr. kartica, uvožena pred 2.5): uporabnik jih dodeli računu.

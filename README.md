@@ -3,13 +3,23 @@
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
 Izpisek se prebere **samo na telefonu**. Ni strežnika in ni sledenja, po prvem obisku pa deluje tudi brez povezave.
 
+## Novo v 3.1
+
+- **Uredi mesec:** kratek seznam na Pregledu, kaj v mesecu še manjka. Ko je prazen, piše »✓ November je urejen«.
+- **Vračila:** kupil si za druge, oni so ti vrnili s Flikom. Priliv z enim tapom povežeš z nakupom in šteje samo tvoj del – v kategoriji in mesecu nakupa, tudi če je denar prišel mesec kasneje. Če se ne spomniš več, vse prilive meseca odšteješ kar od kategorije.
+- **Kje je to, kar je ostalo:** »Ostane« je razdeljeno na uvožene račune, varčevanje in druge tvoje račune. Vrstice se vedno seštejejo v »Ostane«.
+- **Varčujem ali porabljam?** Za vsak svoj drug račun (tudi Flik samemu sebi) določiš, ali je to varčevanje ali poraba. Velja za nazaj in naprej, spremeniš v **Nastavitve → Računi**.
+- **Drobni nakupi na črpalki** (npr. MOL do 20 €) gredo v svojo kategorijo, večji ostanejo gorivo.
+- **Nova kategorija** kar med razvrščanjem (»+ Nova«).
+- En izjemen mesec ni več »rast za 635 %«, ampak »enkratno«. Kategorije, kjer si dobil nazaj več, kot si dal, nimajo več nesmiselnih odstotkov. Ugotovitev je manj.
+
 ## Novo v 3.0
 
 **Pregled odgovori, ne samo pokaže**
 
 - **Zakaj več ali manj kot običajno:** razlika do povprečja prejšnjih 6 mesecev, razdeljena po kategorijah, z glavnim krivcem. Vrstice se seštejejo v celotno razliko.
 - **Na kaj poglej:** morda dvakrat zaračunano, podražitev naročnine, nov ponavljajoči strošek, nenavadno velik znesek. S kljukico ga skriješ.
-- **Stanje na računih** ob koncu meseca. Opozorilo, če manjka izpisek.
+- **Stanje na računih** ob koncu meseca.
 
 **Analiza**
 
@@ -23,7 +33,7 @@ Izpisek se prebere **samo na telefonu**. Ni strežnika in ni sledenja, po prvem 
 - **Prihajajoča plačila** od danes do konca naslednjega meseca.
 - Limite izpolniš z običajno porabo (mediana zadnjih 6 mesecev) in jih popraviš.
 
-**Varčevanje in investicije** so nova vrsta kategorije: ne štejejo v porabo, prikažejo se posebej kot »na stran«. V **Nastavitve → Računi** jih za svoj varčevalni račun vklopiš z enim tapom.
+**Varčevanje in investicije** so nova vrsta kategorije: ne štejejo v porabo, prikažejo se posebej kot »na stran«. Za svoj varčevalni račun jih določiš v **Nastavitve → Računi → Varčujem ali porabljam?**
 
 **Hitrejše delo**
 
@@ -156,7 +166,7 @@ Po vsakem uvozu zato v **Nastavitvah** izvozi kopijo in jo shrani v Datoteke ali
 ### Kategorija »Prenosi na kartico«
 
 Kategorija »Prenosi na kartico« (opis »PRENOS NA KARTICO«) privzeto šteje v porabo, ker se nakupi s te kartice na izpisku TRR ne vidijo.
-Če gre za prenos na varčevalni račun, mu izberi kategorijo **Varčevanje in investicije** (ali v **Nastavitve → Računi** tapni **Varčevanje**).
+Če gre za prenos na varčevalni račun, mu izberi kategorijo **Varčevanje in investicije** (ali v **Nastavitve → Računi → Varčujem ali porabljam?** izberi **Varčujem**).
 
 ## Če se izpisek ne uvozi
 
@@ -174,7 +184,7 @@ Izvozi zamaskirano postavitev in jo pošlji Claudu, da posodobi razčlenjevalnik
 | `categorize.js` | kategorije in pravila |
 | `insights.js` | limiti, ponavljajoči stroški, prejemniki, delitve, trendi, manjkajoči izpiski, izvoz za Claude |
 | `analitika.js`, `analitika-ui.js` | zavihek Analiza: filtri, napoved, waterfall, Pareto, vzorci v času |
-| `uvidi.js`, `uvidi-ui.js` | zakaj odstopa mesec, opozorila, stanje, prihajajoča plačila, predlogi, iskanje, preverjanje podatkov |
+| `uvidi.js`, `uvidi-ui.js` | kje je to, kar ostane, vračila, zakaj odstopa mesec, opozorila, stanje, prihajajoča plačila, predlogi, iskanje, preverjanje podatkov |
 | `db.js` | shranjevanje v IndexedDB na telefonu |
 | `layout.js`, `pdfload.js` | branje PDF-ja |
 | `analiza.html`, `analiza.js` | orodje za analizo postavitve PDF-ja (ni povezano z zavihkom Analiza) |

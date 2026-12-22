@@ -195,8 +195,8 @@ export function interpretPayer(lines, holder = '') {
     return out;
   }
   const joined = main.join(' ').replace(/\s+/g, ' ').trim();
-  if (/^Prejemnik:/i.test(joined)) {
-    const tokens = joined.replace(/^Prejemnik:\s*/i, '').split(' ');
+  if (/^(?:Prejemnik|Pla[čc]nik):/i.test(joined)) {
+    const tokens = joined.replace(/^(?:Prejemnik|Pla[čc]nik):\s*/i, '').split(' ');
     let i = tokens.findIndex((tk) => /^[A-Z]{2}\d{2}$/.test(tk) || RE_IBAN_COMPACT.test(tk) || /^\+?\d{8,}$/.test(tk));
     if (i < 0) i = tokens.length;
     out.name = tokens.slice(0, i).join(' ');

@@ -95,7 +95,10 @@ function needle(value) {
 
 function ruleMatches(rule, tx, padded, key) {
   if (rule.op === 'je') return key === rule.value;
-  if (rule.op === 'iban') return !!tx.cpIban && tx.cpIban === rule.value;
+  // Tvoj drug račun: po IBAN-u, pri Fliku samemu sebi po telefonski številki.
+  if (rule.op === 'iban') return tx.cpIban ? tx.cpIban === rule.value : !!tx.own && tx.kind === 'takojsnje' && (tx.phone || 'flik') === rule.value;
+  // Isti prodajalec, a samo manjši zneski (npr. na črpalki vse do 20 € ni gorivo).
+  if (rule.op === 'do') return tx.amount < 0 && -tx.amount <= rule.max && padded.includes(needle(rule.value));
   if (rule.op === 'vsebuje') {
     const n = needle(rule.value);
     return n.length > 2 && padded.includes(n);
@@ -113,7 +116,7 @@ function ruleMatches(rule, tx, padded, key) {
 function score(rule) {
   const len = (rule.value || '').length;
   if (rule.src === 'privzeto' || rule.src === 'dodatno') return len;
-  return { iban: 4000, je: 3000, regex: 2000, vsebuje: 1000 }[rule.op] + len;
+  return { iban: 4000, do: 3500, je: 3000, regex: 2000, vsebuje: 1000 }[rule.op] + len;
 }
 
 // Vrne { cat, src, ruleId }. Vrstni red: ročna izbira, prenos med lastnimi uvoženimi računi, uporabnikova pravila,
@@ -143,19 +146,49 @@ export function categorize(tx, rules) {
   return { cat: null, src: 'brez', ruleId: null };
 }
 
+const mainCat = (t) => (t.splits?.length ? [...t.splits].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))[0].cat || null : t.cat);
+
+// Vračila: priliv (refundOf) se šteje k nakupu, ki ga vrača – v isto kategorijo in isti mesec. Na nakupu piše, koliko je vrnjeno.
+function applyLinks(txs, changed) {
+  const byId = new Map(txs.map((t) => [t.id, t]));
+  const back = new Map();
+  for (const t of txs) {
+    const buy = t.refundOf ? byId.get(t.refundOf) : null;
+    const link = buy ? { id: buy.id, month: buy.month, date: buy.date, display: buy.display, spread: buy.spread > 1 ? buy.spread : 1 } : null;
+    if (buy) back.set(buy.id, (back.get(buy.id) || 0) + t.amount);
+    if (JSON.stringify(t.link || null) !== JSON.stringify(link)) {
+      if (link) t.link = link;
+      else delete t.link;
+      changed.add(t);
+    }
+  }
+  for (const t of txs) {
+    const b = back.get(t.id) || 0;
+    if ((t.back || 0) === b) continue;
+    if (b) t.back = b;
+    else delete t.back;
+    changed.add(t);
+  }
+}
+
 // Posodobi kategorijo vsem transakcijam; vrne seznam spremenjenih.
 export function applyRules(txs, rules) {
-  const changed = [];
-  for (const tx of txs) {
-    const r = categorize(tx, rules);
+  const touched = new Set();
+  const byId = txs.some((t) => t.refundOf) ? new Map(txs.map((t) => [t.id, t])) : null;
+  const buyOf = (t) => (t.refundOf && byId ? byId.get(t.refundOf) : null);
+  // Najprej nakupi, nato vračila, ki prevzamejo kategorijo nakupa.
+  for (const tx of byId ? [...txs].sort((a, b) => !!buyOf(a) - !!buyOf(b)) : txs) {
+    const buy = buyOf(tx);
+    const r = buy ? { cat: mainCat(buy), src: 'vracilo', ruleId: null } : categorize(tx, rules);
     if (tx.cat !== r.cat || tx.catSrc !== r.src || tx.ruleId !== r.ruleId) {
       tx.cat = r.cat;
       tx.catSrc = r.src;
       tx.ruleId = r.ruleId;
-      changed.push(tx);
+      touched.add(tx);
     }
   }
-  return changed;
+  if (byId || txs.some((t) => t.link || t.back)) applyLinks(txs, touched);
+  return [...touched];
 }
 
 export function allRules(userRules) {

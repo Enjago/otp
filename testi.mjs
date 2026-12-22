@@ -223,4 +223,89 @@ test('daljša obdobja se ponudijo šele, ko so podatki', () => {
   assert.ok(keys('2025-01', '2026-11').includes('24') && !keys('2025-01', '2026-11').includes('60'));
   assert.ok(keys('2023-01', '2026-11').includes('60'));
 });
+// ---------- 3.1: kje je to, kar ostane; vračila; mešan prodajalec ----------
+const reb = (l, rules = []) => { I.markInternal(l, null); C.applyRules(l, C.allRules(rules)); return I.buildMonthIndex(l); };
+const flik = (d, a, name, x = {}) => tx(d, a, name, { kind: 'takojsnje', phone: '+38640111222', ...x });
+const year = () => [
+  tx('2026-11-10', 165000, 'PODJETJE D.D.', { kind: 'nakazilo', opis: 'Plača' }), tx('2026-11-26', -32900, 'BIG BANG'), tx('2026-11-27', -54900, 'AMAZON'), tx('2026-11-11', -30000, 'Varčevanje', { kind: 'nakazilo', own: true, cpIban: 'SI56S', name: 'JAZ' }),
+  flik('2026-11-15', -10000, 'JAZ', { own: true, phone: '+38640999888' }), tx('2026-11-05', -20000, 'MARIJA NOVAK', { kind: 'nakazilo' }), flik('2026-11-27', 32900, 'MARKO'), flik('2026-12-03', 27450, 'ANA'), flik('2026-11-28', 500, 'TINA'),
+];
+const check = (l, months) => {
+  const w = V.whereLeft(l, I.buildMonthIndex(l), months, catMap);
+  assert.equal(w.account + w.aside + w.misc + w.timing + sum(w.others.map((x) => x.v)), w.left, 'deli dajo ostane');
+  assert.equal(w.account, sum(l.filter((t) => months.includes(t.month)).map((t) => t.amount)));
+  return w;
+};
+test('ostane se razdeli brez ostanka, tudi z odločitvami o računih', () => {
+  const l = year();
+  reb(l);
+  let w = check(l, ['2026-11']);
+  assert.deepEqual(w.others.map((x) => [x.key, x.v]), [['SI56S', 30000], ['+38640999888', 10000]]);
+  assert.deepEqual(V.ownOpen(l, catMap).map((x) => x.key), ['SI56S', '+38640999888']);
+  const before = w.left;
+  reb(l, [{ id: '1', op: 'iban', value: 'SI56S', cat: 'varcevanje', src: 'uporabnik' }, { id: '2', op: 'iban', value: '+38640999888', cat: 'kartice', src: 'uporabnik' }]);
+  w = check(l, ['2026-11']);
+  assert.deepEqual([w.aside, w.others.length, w.timing], [30000, 0, 0]);
+  assert.equal(w.left, before - 10000, 'poraba na drugem računu zniža ostanek');
+  assert.equal(V.ownOpen(l, catMap).length, 0);
+});
+test('vračila: predlogi, kategorija in mesec nakupa', () => {
+  const l = year();
+  reb(l);
+  assert.deepEqual(V.refundsOpen(l, '2026-11').map((t) => t.display), ['MARKO'], 'drobiž (5 €) ne sprašuje');
+  const [marko, ana] = ['MARKO', 'ANA'].map((x) => l.find((t) => t.display === x));
+  assert.ok(V.refundTargets(l, marko)[0].exact);
+  assert.ok(!V.refundTargets(l, marko).some((x) => x.t.display === 'MARIJA NOVAK'), 'nakazilo osebi ni nakup');
+  assert.deepEqual([V.refundTargets(l, ana)[0].t.display, V.refundTargets(l, ana)[0].share], ['AMAZON', 2]);
+  marko.refundOf = l[1].id;
+  ana.refundOf = l[2].id;
+  const idx = reb(l);
+  const st = I.monthStats(idx, '2026-11', catMap);
+  assert.equal(st.exp.find((e) => e.id === 'nakupi').v, 27450);
+  assert.deepEqual([ana.cat, ana.link.month, l[2].back, I.netOut(l[2]), I.netOut(l[1])], ['nakupi', '2026-11', 27450, 27450, 0]);
+  assert.equal(I.monthStats(idx, '2026-12', catMap).spend, 0, 'decembrski Flik zniža november');
+  assert.equal(check(l, ['2026-11']).timing, 27450);
+  assert.equal(check(l, ['2026-11', '2026-12']).timing, 0);
+  const m = I.merchants(l, { catMap });
+  assert.deepEqual([m.find((x) => x.name === 'AMAZON').spend, m.find((x) => x.name === 'BIG BANG').spend, m.some((x) => x.name === 'ANA')], [27450, 0, false]);
+  assert.equal(sum(A.facts(l, { catMap, range: ['2026-11'] }).map((r) => r.exp)), st.spend);
+  assert.equal(I.topTransactions(l, ['2026-11'], catMap)[0].display, 'AMAZON');
+  assert.equal(V.refundsOpen(l, '2026-11').length, 0);
+});
+test('odstranjen nakup razveže vračilo, ponoven uvoz ga spet poveže', () => {
+  const l = year();
+  const marko = l.find((t) => t.display === 'MARKO');
+  marko.refundOf = l[1].id;
+  reb(l);
+  const rest = l.filter((t) => t !== l[1]);
+  reb(rest);
+  assert.deepEqual([marko.link, marko.cat], [undefined, 'osebe']);
+  reb(l);
+  assert.deepEqual([marko.cat, l[1].back], ['nakupi', 32900]);
+  delete marko.refundOf;
+  reb(l);
+  assert.deepEqual([marko.link, l[1].back, marko.cat], [undefined, undefined, 'osebe']);
+});
+test('drobni nakupi na črpalki: meja v vrzeli, pravilo samo za majhne zneske', () => {
+  const l = [540, 560, 1080, 1290, 870, 1120].flatMap((a, i) => [tx(`2026-0${i + 1}-03`, -a, 'MOL BS PTUJ'), tx(`2026-0${i + 1}-13`, -(4500 + a), 'MOL BS KIDRICEVO')]);
+  reb(l);
+  const [m] = V.mixedOpen(l);
+  assert.deepEqual([m.brand, m.limit, m.list.length], ['MOL', 2000, 12]);
+  assert.equal(V.mixedOpen(l, ['mesano:MOL']).length, 0);
+  reb(l, [{ id: 'd', op: 'do', value: 'MOL', max: 2000, cat: 'drugo', src: 'uporabnik' }]);
+  assert.deepEqual(l.map((t) => t.cat), l.map((t) => (-t.amount <= 2000 ? 'drugo' : 'avto')));
+  assert.equal(V.mixedOpen(l).length, 0);
+  const fuel = [tx('2026-01-01', -6000, 'PETROL'), ...Array.from({ length: 12 }, (_, i) => tx(`2026-02-${10 + i}`, -5000 - i * 100, 'PETROL'))];
+  reb(fuel);
+  assert.equal(V.mixedOpen(fuel).length, 0, 'samo gorivo ne sprašuje');
+});
+test('en izjemen mesec ni trend, vračila niso odstotek', () => {
+  assert.equal(I.changeOf([60, 70, 65, 70, 60, 70, 65, 1500]).once, true);
+  assert.equal(I.changeOf([60, 70, 65, 70, 60, 120, 130, 125]).once, undefined);
+  assert.equal(I.changeOf([40, 50, 40, 30, 20, -900]), null);
+});
+test('prejeti Flik z oznako »Plačnik:«', () => {
+  const r = P.interpretPayer(['Plačnik: ANA NOVAK', '+38640111222'], 'JAZ');
+  assert.deepEqual([r.kind, r.name, r.phone], ['takojsnje', 'ANA NOVAK', '+38640111222']);
+});
 console.log(`${n} testov uspešnih`);
