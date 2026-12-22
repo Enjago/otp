@@ -283,6 +283,7 @@ export function parseStatement({ pages, items }) {
     holder = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
   }
 
+  const seenIds = new Map();
   const transactions = txs.map((t, i) => {
     const info = interpretPayer(t.payer, holder);
     const opis = t.opis.join(' ').replace(/\s+/g, ' ').trim();
@@ -294,8 +295,11 @@ export function parseStatement({ pages, items }) {
     if (t.breme !== null && t.dobro !== null) warnings.push(`Transakcija ${i + 1} (${t.date}) ima znesek v obeh stolpcih.`);
     if (t.notes.length) warnings.push(`Transakcija ${i + 1} (${t.date}): ${t.notes.join('; ')}.`);
     const base = t.txId || fnv1a([t.date, t.date2, amount, t.stanje, opis, t.payer.join('|')].join('#'));
+    // Isti ID banke večkrat v izpisku (npr. plačilo in provizija): vsaka vrstica dobi svoj ID, sicer bi se prepisali.
+    const nth = (seenIds.get(base) || 0) + 1;
+    seenIds.set(base, nth);
     return {
-      id: `${meta.iban || 'racun'}:${base}`,
+      id: `${meta.iban || 'racun'}:${base}${nth > 1 ? `#${nth}` : ''}`,
       txId: t.txId,
       account: meta.iban,
       date: t.date,

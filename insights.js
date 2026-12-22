@@ -9,6 +9,9 @@ const nToYm = (n) => `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '
 export const addMonths = (ym, k) => nToYm(ymToN(ym) + k);
 export const monthDiff = (a, b) => ymToN(b) - ymToN(a);
 
+// Vrste kategorij, ki niso poraba: prenosi med računi in denar, ki ga daš na stran (varčevanje, investicije).
+export const notSpend = (type) => type === 'prenos' || type === 'investicija';
+
 // Deli transakcije: razdelitev med kategorije (splits) ali cela transakcija v eni kategoriji.
 export function parts(t) {
   if (Array.isArray(t.splits) && t.splits.length) return t.splits.map((s) => ({ cat: s.cat || null, amount: s.amount }));
@@ -42,6 +45,7 @@ export function buildMonthIndex(txs) {
 export function monthStats(idx, ym, catMap) {
   const exp = new Map();
   const inc = new Map();
+  const inv = new Map();
   const uncTx = new Set();
   let spread = false;
   const add = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
@@ -54,11 +58,12 @@ export function monthStats(idx, ym, catMap) {
       if (c.amount < 0) add(exp, null, -c.amount);
       else add(inc, null, c.amount);
     } else if (cat.type === 'prihodek') add(inc, cat.id, c.amount);
+    else if (cat.type === 'investicija') add(inv, cat.id, -c.amount);
     else add(exp, cat.id, -c.amount);
   }
   const sum = (m) => [...m.values()].reduce((a, b) => a + b, 0);
   const sorted = (m) => [...m.entries()].map(([id, v]) => ({ id, v })).sort((a, b) => b.v - a.v);
-  return { spend: sum(exp), income: sum(inc), exp: sorted(exp), inc: sorted(inc), unc: uncTx.size, spreadUsed: spread };
+  return { spend: sum(exp), income: sum(inc), invest: sum(inv), exp: sorted(exp), inc: sorted(inc), inv: sorted(inv), unc: uncTx.size, spreadUsed: spread };
 }
 
 // ---------- prejemniki ----------
@@ -79,7 +84,7 @@ export function merchants(txs, { aliases = {}, catMap = {}, scope = () => true }
   for (const t of txs) {
     if (!scope(t) || t.own) continue;
     const ps = parts(t);
-    if (ps.every((p) => catMap[p.cat]?.type === 'prenos')) continue;
+    if (ps.every((p) => notSpend(catMap[p.cat]?.type))) continue;
     const k = groupKey(t, aliases);
     if (!g.has(k)) g.set(k, { gkey: k, name: displayName(t, aliases), keys: new Set(), count: 0, spend: 0, income: 0, last: null });
     const m = g.get(k);
@@ -105,15 +110,32 @@ function cadenceLabel(g) {
   return `vsakih ${g} mesecev`;
 }
 
+// Trenutni znesek naročnine: če je bila cena prej stalna in se je zdaj spremenila, velja nova cena;
+// pri spremenljivih računih (elektrika …) je povprečje zadnjih treh boljša ocena.
+const near = (a, b, tol = 0.02) => Math.abs(a - b) <= tol * Math.max(a, b);
+export function currentAmount(amounts) {
+  const [c, b, a] = [amounts.at(-1), amounts.at(-2), amounts.at(-3)];
+  if (b === undefined || near(b, c)) return c;
+  if (a !== undefined && near(a, b, 0.005) && Math.abs(c - b) <= 0.5 * b) return c;
+  const recent = amounts.slice(-3);
+  return Math.round(recent.reduce((x, y) => x + y, 0) / recent.length);
+}
+function typicalDay(list) {
+  const d = list.slice(-6).map((t) => Number(t.date.slice(8, 10))).sort((x, y) => x - y);
+  return d[Math.floor((d.length - 1) / 2)];
+}
+
 export function detectRecurring(txs, { catMap = {}, aliases = {}, latestMonth = null, hidden = [] } = {}) {
   const hide = new Set(hidden);
   const groups = new Map();
   for (const t of txs) {
     if (t.amount >= 0 || t.own || !t.month) continue;
     const cat = catMap[t.cat];
-    if (cat?.type === 'prenos' || FREQUENT_CATS.has(t.cat)) continue;
+    if (notSpend(cat?.type) || FREQUENT_CATS.has(t.cat)) continue;
     // Bančni stroški imajo istega prejemnika (banko), ločimo jih po opisu (vodenje računa, provizija …).
-    const key = t.kind === 'banka' ? `${nameKey(t.display)}|${nameKey(t.opis)}` : nameKey(t.display);
+    // Prejemnike, ki si jih združil z istim imenom, obravnavamo kot enega.
+    const own = nameKey(t.display);
+    const key = t.kind === 'banka' ? `${own}|${nameKey(t.opis)}` : own && aliases[own] ? `ime:${normText(aliases[own])}` : own;
     if (!key || key === '|') continue;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(t);
@@ -131,8 +153,7 @@ export function detectRecurring(txs, { catMap = {}, aliases = {}, latestMonth = 
     if (!signal && ratio > 1.35) continue;
     const gaps = ms.slice(1).map((m, i) => monthDiff(ms[i], m)).sort((a, b) => a - b);
     const gap = Math.max(1, gaps[Math.floor(gaps.length / 2)]);
-    const recent = amounts.slice(-3);
-    const avg = Math.round(recent.reduce((a, b) => a + b, 0) / recent.length);
+    const avg = currentAmount(amounts);
     const last = list.at(-1);
     const overdue = latest ? monthDiff(last.month, latest) > gap : false;
     out.push({
@@ -150,7 +171,8 @@ export function detectRecurring(txs, { catMap = {}, aliases = {}, latestMonth = 
       next: addMonths(last.month, gap),
       status: overdue ? 'ustavljeno' : 'aktivno',
       sure: list.length >= 3,
-      hidden: hide.has(key),
+      hidden: hide.has(key) || list.some((t) => hide.has(nameKey(t.display))),
+      day: typicalDay(list),
       txIds: list.map((t) => t.id),
     });
   }
@@ -168,20 +190,21 @@ export function isPerson(t) {
 }
 
 export function claudeExport(txs, cats, { includeCategorized = false } = {}) {
+  const known = new Set(cats.map((c) => c.id));
   const g = new Map();
   let persons = 0;
   for (const t of txs) {
     if (t.own) continue;
     if (isPerson(t)) {
-      if (!t.cat) persons++;
+      if (!known.has(t.cat)) persons++;
       continue;
     }
     const key = nameKey(t.display);
     if (!key) continue;
     const userSet = t.catSrc === 'rocno' || t.catSrc === 'pravilo' || (t.splits && t.splits.length);
-    if (!includeCategorized && t.cat) continue;
+    if (!includeCategorized && (known.has(t.cat) || t.splits?.length)) continue;
     if (includeCategorized && userSet) continue;
-    if (!g.has(key)) g.set(key, { kljuc: key, primer: t.display, opis: t.opis && t.opis !== t.display ? t.opis.slice(0, 80) : '', vrsta: t.kind, stevilo: 0, znesek: 0, trenutno: t.cat || null });
+    if (!g.has(key)) g.set(key, { kljuc: key, primer: t.display, opis: t.opis && t.opis !== t.display ? t.opis.slice(0, 80) : '', vrsta: t.kind, stevilo: 0, znesek: 0, trenutno: known.has(t.cat) ? t.cat : null });
     const m = g.get(key);
     m.stevilo++;
     m.znesek += t.amount;
@@ -227,10 +250,18 @@ export const PERIODS = [
   ['3', '3 mes.'],
   ['6', '6 mes.'],
   ['12', '12 mes.'],
+  ['24', '24 mes.'],
+  ['60', '5 let'],
   ['letos', 'Letos'],
   ['lani', 'Lani'],
   ['vse', 'Vse'],
 ];
+
+// Obdobja, ki jih je smiselno ponuditi: 24 mesecev in 5 let šele, ko podatki segajo dlje od krajšega obdobja.
+export function usefulPeriods(dataMonths) {
+  const span = dataMonths.length ? monthDiff(dataMonths[0], dataMonths.at(-1)) + 1 : 0;
+  return PERIODS.filter(([k]) => (k === '24' ? span > 12 : k === '60' ? span > 24 : true));
+}
 
 // Meseci obdobja glede na zadnji mesec s podatki (izpiski zamujajo za koledarjem).
 export function periodRange(dataMonths, preset) {
@@ -282,6 +313,7 @@ export function periodAnalysis(idx, range, catMap, dataMonths) {
   const n = withData.length;
   const spend = withData.reduce((a, x) => a + x.spend, 0);
   const income = withData.reduce((a, x) => a + x.income, 0);
+  const invest = withData.reduce((a, x) => a + x.invest, 0);
   const build = (key) => {
     const map = new Map();
     months.forEach((x, i) => {
@@ -303,6 +335,7 @@ export function periodAnalysis(idx, range, catMap, dataMonths) {
     n,
     spend,
     income,
+    invest,
     net: income - spend,
     avgSpend: n ? Math.round(spend / n) : 0,
     avgIncome: n ? Math.round(income / n) : 0,
@@ -317,7 +350,7 @@ export function periodAnalysis(idx, range, catMap, dataMonths) {
 export function topTransactions(txs, range, catMap, limit = 10) {
   const inRange = new Set(range);
   return txs
-    .filter((t) => inRange.has(t.month) && t.amount < 0 && !t.own && !parts(t).every((p) => catMap[p.cat]?.type === 'prenos'))
+    .filter((t) => inRange.has(t.month) && t.amount < 0 && !t.own && !parts(t).every((p) => notSpend(catMap[p.cat]?.type)))
     .sort((a, b) => a.amount - b.amount)
     .slice(0, limit);
 }
@@ -391,6 +424,49 @@ export function periodInsights(pa, { names, fmt, monthName, topMerchant = null, 
 const DAY = 86400000;
 const dayDiff = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / DAY;
 
+// Lastni prenosi brez uporabnega IBAN-a: odliv na enem računu ima enak priliv na drugem (±3 dni).
+// Vsak priliv pojasni samo EN odliv: dva enaka nakazila in en priliv pomenita en notranji prenos, drugi je šel drugam.
+function pairTransfers(txs, accounts, flagged) {
+  const byIban = new Set(flagged); // prenosi, ki jih je prepoznal že IBAN
+  const byAmount = new Map();
+  for (const t of txs) {
+    if (!t.amount) continue;
+    const k = Math.abs(t.amount);
+    if (!byAmount.has(k)) byAmount.set(k, { outs: [], ins: [] });
+    byAmount.get(k)[t.amount < 0 ? 'outs' : 'ins'].push(t);
+  }
+  const points = (x, y) => !!y.account && x.cpIban === y.account;
+  const open = (x) => !byIban.has(x) && (x.own || x.kind === 'takojsnje');
+  const counter = (x, y) => x.own || byIban.has(x) || points(x, y);
+  const pairs = [];
+  for (const { outs, ins } of byAmount.values()) {
+    for (const t of outs) {
+      for (const o of ins) {
+        if (o.account === t.account) continue;
+        const days = dayDiff(o.date, t.date);
+        if (!(days <= 3)) continue;
+        const both = byIban.has(t) && byIban.has(o); // že prepoznan par samo »porabimo«
+        if (!both && !(open(t) && counter(o, t)) && !(open(o) && counter(t, o))) continue;
+        let score = -days;
+        for (const [x, y] of [[t, o], [o, t]]) {
+          if (points(x, y)) score += 50;
+          else if (x.cpIban) score -= accounts.has(x.cpIban) ? 50 : 5;
+          if (x.own) score += 10;
+          if (x.kind === 'takojsnje') score -= 4;
+        }
+        pairs.push({ t, o, score });
+      }
+    }
+  }
+  pairs.sort((a, b) => b.score - a.score || a.t.date.localeCompare(b.t.date));
+  const used = new Set();
+  for (const { t, o } of pairs) {
+    if (used.has(t) || used.has(o)) continue;
+    used.add(t).add(o);
+    flagged.add(t).add(o);
+  }
+}
+
 // Označi prenose med lastnimi UVOŽENIMI računi (t.internal), da se ne štejejo dvakrat.
 // 1) IBAN nasprotne stranke je eden od uvoženih računov; 2) lasten prenos z enakim nasprotnim zneskom na drugem računu (±3 dni).
 // batches: uvoženi izpiski ({ account, periodFrom, periodTo }). Prenos na drug račun je »notranji« samo,
@@ -424,33 +500,19 @@ export function markInternal(txs, batches = null) {
   const flagged = new Set();
   if (accounts.size > 1) {
     for (const t of txs) if (t.kind !== 'banka' && t.cpIban && t.cpIban !== t.account && accounts.has(t.cpIban) && covered(t.cpIban, t.date) && covered(t.account, t.date)) flagged.add(t);
-    const byAmount = new Map();
-    for (const t of txs) {
-      const k = Math.abs(t.amount);
-      if (!byAmount.has(k)) byAmount.set(k, []);
-      byAmount.get(k).push(t);
-    }
-    for (const t of txs) {
-      if (flagged.has(t) || !(t.own || t.kind === 'takojsnje')) continue;
-      const match = (byAmount.get(Math.abs(t.amount)) || []).find((o) => o !== t && o.account !== t.account
-        && Math.sign(o.amount) === -Math.sign(t.amount) && dayDiff(o.date, t.date) <= 3 && (o.own || flagged.has(o) || o.cpIban === t.account));
-      if (match) {
-        flagged.add(t);
-        flagged.add(match);
-      }
-    }
+    pairTransfers(txs, accounts, flagged);
   }
   for (const t of txs) set(t, flagged.has(t));
   return changed;
 }
 
 // Lastni računi, na katere nakazuješ, a njihovih izpiskov še nisi uvozil.
-export function ownTargets(txs) {
-  const accounts = new Set(txs.map((t) => t.account).filter(Boolean));
+// catMap: kar je označeno kot varčevanje/investicija, je že pojasnjeno in se ne ponuja za uvoz.
+export function ownTargets(txs, catMap = {}) {
   const g = new Map();
   let flik = { count: 0, total: 0, last: '' };
   for (const t of txs) {
-    if (!t.own || t.internal || t.amount >= 0) continue;
+    if (!t.own || t.internal || t.amount >= 0 || catMap[t.cat]?.type === 'investicija') continue;
     if (t.cpIban) {
       if (!g.has(t.cpIban)) g.set(t.cpIban, { iban: t.cpIban, count: 0, total: 0, last: '', label: t.opis || '' });
       const m = g.get(t.cpIban);

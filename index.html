@@ -20,7 +20,16 @@
 </head>
 <body class="app">
   <header class="top">
-    <h1 id="title">Poraba</h1>
+    <button id="back" class="backbtn" type="button" hidden></button>
+    <div class="titlebar">
+      <h1 id="title">Poraba</h1>
+      <button id="eye" class="hdrbtn" type="button" aria-pressed="false" aria-label="Skrij zneske">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg>
+      </button>
+      <button class="hdrbtn" type="button" data-view="nastavitve" aria-label="Nastavitve">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+      </button>
+    </div>
   </header>
 
   <main id="main">
@@ -53,10 +62,6 @@
     <button type="button" data-view="uvoz" class="tab">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
       <span>Uvoz</span>
-    </button>
-    <button type="button" data-view="nastavitve" class="tab">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
-      <span>Nastavitve</span>
     </button>
   </nav>
 

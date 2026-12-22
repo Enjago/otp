@@ -84,6 +84,23 @@ export function dupKind(t, acc, idx) {
 
 export const isDup = (t, acc, idx) => dupKind(t, acc, idx) !== null;
 
+// Vrstice z istim ID-jem banke (»123« in »123#2«): do 3.0 je v shrambi ostala samo zadnja, shranjena kot »123«.
+// Ob ponovnem uvozu jo prepoznamo po znesku in stanju, da se manjkajoča vrstica doda, obstoječa pa ne podvoji.
+function alignTwins(rows, byId) {
+  for (const t of rows) {
+    const id = String(t.id);
+    const m = /^(.*)#(\d+)$/.exec(id);
+    if (!m || byId.has(id)) continue;
+    const stored = byId.get(m[1]);
+    const first = rows.find((x) => x.id === m[1]);
+    const same = (x) => stored.amount === x.amount && (stored.stanje ?? null) === (x.stanje ?? null) && stored.date === x.date;
+    if (stored && first && !same(first) && same(t)) {
+      first.id = id;
+      t.id = m[1];
+    }
+  }
+}
+
 const lastDay = (ym) => {
   const [y, m] = ym.split('-').map(Number);
   return `${ym}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
@@ -101,6 +118,7 @@ export function periodFromTx(txs) {
 // items: [{ name, res } | { name, error }]; orphanAcc: račun za izpiske brez IBAN-a; tx, batches, rules: obstoječi podatki.
 export function analyzeImport({ items, orphanAcc = '', tx = [], batches = [], rules = [] }) {
   const idx = dupIndex(tx);
+  const byId = new Map(tx.map((t) => [t.id, t]));
   const out = [];
   const freshAll = [];
   const pseudo = [];
@@ -121,6 +139,7 @@ export function analyzeImport({ items, orphanAcc = '', tx = [], batches = [], ru
       }
       return c;
     });
+    alignTwins(copies, byId);
     const fresh = [];
     let dup = 0;
     let legacyDup = 0;

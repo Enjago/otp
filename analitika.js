@@ -1,6 +1,6 @@
 // analitika.js – izračuni za zavihek Analiza, brez DOM-a: dejstva, navzkrižni filtri, denarni tok,
 // kategorije skozi čas, Pareto prejemnikov, vzorci v času in napoved. Zneski so v centih.
-import { contributions, addMonths, groupKey, displayName, changeOf } from './insights.js';
+import { contributions, addMonths, groupKey, displayName, changeOf, notSpend } from './insights.js';
 
 export const UNC = '__unc'; // nerazvrščeno
 export const OTHER = '__other'; // združene manjše kategorije
@@ -34,7 +34,7 @@ export function facts(txs, { catMap = {}, aliases = {}, range = [], account = nu
     for (const c of contributions(t)) {
       if (!inRange.has(c.month)) continue;
       const cat = catMap[c.cat];
-      if (cat?.type === 'prenos') continue;
+      if (notSpend(cat?.type)) continue;
       let exp = 0;
       let inc = 0;
       if (!cat) {
@@ -51,6 +51,17 @@ export function facts(txs, { catMap = {}, aliases = {}, range = [], account = nu
     }
   }
   return rows;
+}
+
+// Denar, dan na stran (varčevanje, investicije) v obdobju – ni poraba, prikaže se posebej.
+export function putAside(txs, { catMap = {}, range = [], account = null } = {}) {
+  const inRange = new Set(range);
+  let total = 0;
+  for (const t of txs) {
+    if (!t.month || (account && t.account !== account)) continue;
+    for (const c of contributions(t)) if (inRange.has(c.month) && catMap[c.cat]?.type === 'investicija') total -= c.amount;
+  }
+  return total;
 }
 
 // ---------- navzkrižni filtri ----------
@@ -152,6 +163,33 @@ export function categorySeries(rows, range, has = range) {
     const total = sum(arr);
     return { cat, series, total, avg: n ? Math.round(total / n) : 0, change: changeOf(series) };
   }).filter((c) => c.total > 0).sort((a, b) => b.total - a.total);
+}
+
+// ---------- matrika kategorija × mesec ----------
+// level 0–4: mesec glede na druge mesece iste kategorije (0 = brez porabe), da izstopajo nenavadni meseci in ne le največje kategorije.
+export function matrix(rows, range, has = range) {
+  const cols = range.filter((m) => has.includes(m));
+  const at = new Map(cols.map((m, i) => [m, i]));
+  const by = new Map();
+  for (const r of rows) {
+    if (!r.exp || !at.has(r.month)) continue;
+    if (!by.has(r.cat)) by.set(r.cat, cols.map(() => 0));
+    by.get(r.cat)[at.get(r.month)] += r.exp;
+  }
+  // Tudi kategorije z neto prilivom (npr. vračila) ostanejo v matriki, da se vrstice seštejejo v vsoto.
+  const out = [...by.entries()].map(([cat, series]) => {
+    const pos = series.filter((v) => v > 0).sort((a, b) => a - b);
+    const mid = pos.length ? quantile(pos, 0.5) : 0;
+    const cells = series.map((v, i) => {
+      let level = 0;
+      if (v > 0) level = v < mid * 0.6 ? 1 : v <= mid * 1.25 ? 2 : v <= mid * 2 ? 3 : 4;
+      return { month: cols[i], v, level };
+    });
+    const total = sum(series);
+    return { cat, total, avg: Math.round(total / cols.length), cells };
+  }).sort((a, b) => b.total - a.total);
+  const totals = cols.map((m) => sum(rows.filter((r) => r.month === m).map((r) => r.exp)));
+  return { cols, rows: out, totals, total: sum(totals) };
 }
 
 // ---------- Pareto in ABC prejemnikov ----------

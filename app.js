@@ -1,26 +1,36 @@
 // app.js – Poraba: uvoz izpiskov, kategorije, pregled porabe, načrtovanje. Vse ostane na telefonu.
 import { readPdf } from './pdfload.js';
 import { parseStatement } from './parser.js';
-import { DEFAULT_CATEGORIES, DEFAULT_RULES, allRules, applyRules, nameKey } from './categorize.js';
+import { DEFAULT_CATEGORIES, DEFAULT_RULES, CAT_SINCE, allRules, applyRules, nameKey, normText } from './categorize.js';
+import {
+  $, mount, h, s, money, signed, setHidden, isHidden, parseEuro, euroInput, localIso, isoLocalDay, cap,
+  monthName, monthShort, monthShortYear, fmtDate, shortDate, dayLabel, daysSince, maskIban, plural, txWord,
+} from './dom.js';
 import {
   buildMonthIndex, monthStats as calcMonth, merchants, detectRecurring, groupKey, displayName,
   parts, claudeExport, parseClaudeRules, addMonths,
-  PERIODS, periodRange, periodAnalysis, topTransactions, merchantsInCategory, periodInsights,
-  markInternal, ownTargets, quickGroups, missingMonths,
+  usefulPeriods, periodRange, periodAnalysis, topTransactions, merchantsInCategory, periodInsights,
+  markInternal, ownTargets, quickGroups, missingMonths, isPerson, notSpend,
 } from './insights.js';
+import { drivers, balances, monthEnd, integrity, alerts, upcoming, suggester, usualByCat, roundLimit, searcher } from './uvidi.js';
+import { driversCard, alertsCard, upcomingCard, integrityList, newsBody } from './uvidi-ui.js';
+import { coverage } from './analitika.js';
 import { decodePdfBase64, isIban, normIban, analyzeImport, fixCardRows, periodFromTx } from './uvoz.js';
 import * as db from './db.js';
 import { renderAnalitika } from './analitika-ui.js';
 
-const VERSION = '2.6.0';
-const DATA_VERSION = 3; // 3: nakupi s kartico prek »OTP BANKA« niso več bančni stroški
+const VERSION = '3.0.0';
+const DATA_VERSION = 4; // 3: nakupi s kartico prek »OTP BANKA« niso več bančni stroški; 4: en priliv pojasni en prenos, dodatne besede
 const TITLES = { pregled: 'Pregled', analiza: 'Analiza', transakcije: 'Transakcije', nacrt: 'Načrt', uvoz: 'Uvoz', nastavitve: 'Nastavitve' };
 const BACKUP_DAYS = 30;
 const PROTECTED_CATS = new Set(['prenosi', 'banka', 'osebe']);
-const CATS_VERSION = 2;
-const TYPE_LABEL = { odhodek: 'Odhodek', prihodek: 'Prihodek', prenos: 'Ne šteje' };
+const CATS_VERSION = 3;
+const TYPES = ['odhodek', 'prihodek', 'investicija', 'prenos'];
+const TYPE_LABEL = { odhodek: 'Odhodek', prihodek: 'Prihodek', investicija: 'Na stran (varčevanje, investicije)', prenos: 'Ne šteje' };
 const KIND_LABEL = { kartica: 'Kartica', nakazilo: 'Nakazilo', takojsnje: 'Takojšnje plačilo', banka: 'Banka', drugo: 'Drugo' };
 const SPREAD_OPTIONS = [1, 2, 3, 4, 6, 12, 24];
+const TX_PAGE = 150; // toliko transakcij izrišemo naenkrat, naslednje ob drsenju
+const noFilter = () => ({ q: '', cat: undefined, all: false, gkey: null, tag: null });
 
 const S = {
   cats: [],
@@ -32,7 +42,14 @@ const S = {
   view: 'pregled',
   month: null,
   txMode: 'list',
-  filter: { q: '', cat: undefined, all: false, gkey: null, tag: null },
+  filter: noFilter(),
+  txSort: 'datum',
+  txLimit: TX_PAGE,
+  sel: null, // izbiranje več transakcij: Set ID-jev ali null
+  stack: [], // od kod je uporabnik prišel (za gumb nazaj)
+  scroll: {}, // položaj drsenja po zavihkih
+  alertsAll: false,
+  allBatches: false,
   pending: null,
   pMode: 'mesec',
   period: '12',
@@ -43,74 +60,67 @@ const S = {
   an: { period: '12', account: null, f: null, txShow: 15, smAll: false, parAll: false }, // zavihek Analiza
 };
 
-// ---------- pomožne funkcije ----------
-const $ = (sel, el = document) => el.querySelector(sel);
-const mount = (root, ...kids) => root.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
-
-function h(tag, attrs, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === null || v === undefined || v === false) continue;
-    if (k === 'class') el.className = v;
-    else if (k === 'text') el.textContent = v;
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'style') Object.assign(el.style, v);
-    else if (k === 'dataset') Object.assign(el.dataset, v);
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  for (const kid of kids.flat(Infinity)) {
-    if (kid === null || kid === undefined || kid === false) continue;
-    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  }
-  return el;
-}
-
-function s(tag, attrs, ...kids) {
-  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v);
-  }
-  for (const kid of kids.flat()) if (kid) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  return el;
-}
-
-const EUR = new Intl.NumberFormat('sl-SI', { style: 'currency', currency: 'EUR', useGrouping: 'always' });
-const money = (c) => EUR.format((c || 0) / 100);
-const signed = (c) => (c > 0 ? '+' : '') + money(c);
-const ymDate = (ym) => {
-  const [y, m] = ym.split('-').map(Number);
-  return new Date(y, m - 1, 1);
-};
-const monthName = (ym) => new Intl.DateTimeFormat('sl-SI', { month: 'long', year: 'numeric' }).format(ymDate(ym));
-const monthShort = (ym) => new Intl.DateTimeFormat('sl-SI', { month: 'short' }).format(ymDate(ym)).replace('.', '');
-const fmtDate = (iso) => (iso ? `${+iso.slice(8, 10)}. ${+iso.slice(5, 7)}. ${iso.slice(0, 4)}` : '');
-const cap = (str) => str.charAt(0).toUpperCase() + str.slice(1);
-const dayLabel = (iso) => cap(new Intl.DateTimeFormat('sl-SI', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${iso}T12:00:00`)));
-const shortDate = (iso) => (iso ? `${+iso.slice(8, 10)}. ${+iso.slice(5, 7)}.` : '');
-const maskIban = (iban) => (iban ? `${iban.slice(0, 4)} •••• ${iban.slice(-4)}` : '—');
-const daysSince = (iso) => (iso ? Math.floor((Date.now() - Date.parse(iso)) / 86400000) : Infinity);
-const plural = (n, one, two, few, many) => {
-  const m = n % 100;
-  return m === 1 ? one : m === 2 ? two : m === 3 || m === 4 ? few : many;
-};
-const txWord = (n) => `${n}\u00a0${plural(n, 'transakcija', 'transakciji', 'transakcije', 'transakcij')}`;
-
-function parseEuro(str) {
-  const v = String(str || '').trim().replace(/\s|€/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.');
-  if (!v) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? Math.round(n * 100) : NaN;
-}
-const euroInput = (c) => (c ? (Math.abs(c) / 100).toFixed(2).replace('.', ',') : '');
-
-function toast(msg) {
-  const el = $('#toast');
-  el.textContent = msg;
-  el.hidden = false;
+// ---------- obvestilo (z možnostjo »Razveljavi«) ----------
+const toastEl = $('#toast');
+function hideToast() {
+  toastEl.hidden = true;
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => (el.hidden = true), 2600);
 }
+function toast(msg, action = null) {
+  // Odprt spodnji list prekrije stran, zato obvestilo prestavimo vanj – sicer ga uporabnik ne bi videl.
+  const dlg = $('#txdlg');
+  (dlg.open ? dlg : document.body).append(toastEl);
+  mount(toastEl, h('span', {}, msg), action ? h('button', { type: 'button', class: 'toastbtn', onclick: () => { hideToast(); action.fn(); } }, action.label) : null);
+  toastEl.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(hideToast, action ? 8000 : Math.max(2600, msg.length * 55));
+}
+
+const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+// ---------- posnetek stanja, shranjevanje, razveljavitev ----------
+const clone = (x) => (typeof structuredClone === 'function' ? structuredClone(x) : JSON.parse(JSON.stringify(x)));
+const snapshot = () => clone({ cats: S.cats, rules: S.rules, tx: S.tx, batches: S.batches, meta: S.meta });
+function useSnapshot(snap) {
+  if (isHidden() !== !!snap.meta.hideAmounts) snap.meta.hideAmounts = isHidden(); // skriti zneski niso del razveljavitve
+  setCats(snap.cats);
+  Object.assign(S, { rules: snap.rules, tx: snap.tx, batches: snap.batches, meta: snap.meta, sel: null });
+  stale();
+  if (!months().includes(S.month)) S.month = months().at(-1) || null;
+}
+// Shrani spremembe v eni transakciji. Če ne uspe, v pomnilniku vrne prejšnje stanje, da zaslon ne kaže nečesa, kar ni shranjeno.
+async function persist(ops, snap) {
+  stale();
+  try {
+    await whileBusy(() => db.commit(ops));
+    return true;
+  } catch (err) {
+    useSnapshot(snap);
+    render();
+    toast(`Shranjevanje ni uspelo: ${err?.message || err}`);
+    return false;
+  }
+}
+const fullOps = (x) => [
+  { store: 'cats', clear: true, put: x.cats },
+  { store: 'rules', clear: true, put: x.rules },
+  { store: 'tx', clear: true, put: x.tx },
+  { store: 'batches', clear: true, put: x.batches },
+  { store: 'meta', clear: true, put: Object.entries(x.meta).map(([k, v]) => ({ k, v })) },
+];
+const undoTo = (snap) => ({
+  label: 'Razveljavi',
+  fn: async () => {
+    try {
+      await whileBusy(() => db.commit(fullOps(snap)));
+      useSnapshot(snap);
+      toast('Razveljavljeno');
+    } catch (err) {
+      toast(`Razveljavitev ni uspela: ${err?.message || err}`);
+    }
+    render();
+  },
+});
 
 function setCats(cats) {
   S.cats = cats.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -123,15 +133,25 @@ const months = () => [...new Set(S.tx.map((t) => t.month).filter(Boolean))].sort
 const nameOf = (t) => displayName(t, aliases());
 const tagsAll = () => [...new Set(S.tx.flatMap((t) => t.tags || []))].sort((a, b) => a.localeCompare(b, 'sl'));
 
+// Izračuni, ki veljajo, dokler se podatki ne spremenijo.
 let IDX = null;
-let MAIN; // glavni račun (največ transakcij), izračunan ob izrisu
+let REC = null;
+let BAL = null;
+let MAIN; // glavni račun (največ transakcij)
+function stale() {
+  IDX = null;
+  REC = null;
+  BAL = null;
+  MAIN = undefined;
+}
 const index = () => (IDX ||= buildMonthIndex(S.tx));
 const monthStats = (ym) => calcMonth(index(), ym, S.catMap);
-const recurring = () => detectRecurring(S.tx, { catMap: S.catMap, aliases: aliases(), latestMonth: months().at(-1), hidden: S.meta.recHidden || [] });
+const bal = () => (BAL ||= balances(S.tx, S.batches));
+const recurring = () => (REC ||= detectRecurring(S.tx, { catMap: S.catMap, aliases: aliases(), latestMonth: months().at(-1), hidden: S.meta.recHidden || [] }));
 
 // Označi prenose med lastnimi računi in znova razvrsti; vrne spremenjene transakcije.
 function recategorize() {
-  MAIN = undefined;
+  stale();
   const a = markInternal(S.tx, S.batches);
   const b = applyRules(S.tx, allRules(S.rules));
   return [...new Set([...a, ...b])];
@@ -161,6 +181,7 @@ const accountsList = () => {
 
 async function saveMeta(k, v) {
   S.meta[k] = v;
+  stale();
   await db.setMeta(k, v);
 }
 
@@ -191,7 +212,22 @@ function maybeReload() {
 }
 
 function platformHooks() {
-  $('#txdlg').addEventListener('close', () => setTimeout(maybeReload, 300));
+  $('#txdlg').addEventListener('close', () => {
+    document.body.append(toastEl); // obvestilo naj ostane vidno tudi, ko se list zapre
+    setTimeout(maybeReload, 300);
+  });
+  // Enter v polju potrdi glavni gumb. Brez tega brskalnik sproži prvi gumb v obrazcu (»Zapri«) in spremembe zavrže.
+  $('#txdlg').addEventListener('keydown', (e) => {
+    const el = e.target;
+    if (e.key !== 'Enter' || e.isComposing || el.tagName !== 'INPUT' || el.type === 'checkbox') return;
+    e.preventDefault();
+    if (el.classList.contains('amount')) el.blur();
+    else $('#txdlg .btn.primary')?.click();
+  });
+  window.addEventListener('popstate', () => {
+    if ($('#txdlg').open) $('#txdlg').close();
+    goBack();
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       if (swReg && Date.now() - lastUpdateCheck > UPDATE_EVERY) {
@@ -219,7 +255,13 @@ function platformHooks() {
 async function init() {
   registerSW();
   platformHooks();
-  document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
+  document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => tapNav(b.dataset.view)));
+  $('#back').addEventListener('click', () => (S.stack.at(-1)?.pushed ? history.back() : goBack()));
+  $('#eye').addEventListener('click', async () => {
+    setHidden(!isHidden());
+    render();
+    await saveMeta('hideAmounts', isHidden()).catch(() => {});
+  });
   $('#pdfpick').addEventListener('change', (e) => {
     const files = [...(e.target.files || [])]; // kopija, preden izbiro ponastavimo
     e.target.value = '';
@@ -235,20 +277,27 @@ async function init() {
     e.target.value = '';
     if (f) previewClaudeRules(await f.text());
   });
+  let news = null;
   try {
     const [cats, rules, tx, batches, meta] = await Promise.all(['cats', 'rules', 'tx', 'batches', 'meta'].map((st) => db.getAll(st)));
     let c = cats;
     if (!c.length) {
       c = DEFAULT_CATEGORIES.map((x, i) => ({ ...x, order: i }));
-      await db.putMany('cats', c);
+      await db.commit([{ store: 'cats', put: c }, { store: 'meta', put: [{ k: 'catsVersion', v: CATS_VERSION }] }]);
+      if (!meta.some((m) => m.k === 'catsVersion')) meta.push({ k: 'catsVersion', v: CATS_VERSION });
     }
     setCats(c);
     S.rules = rules;
     S.tx = tx;
     S.batches = batches;
     S.meta = Object.fromEntries(meta.map((m) => [m.k, m.v]));
+    setHidden(S.meta.hideAmounts);
+    const before = (S.meta.dataVersion || 0) < DATA_VERSION ? sortedState() : null;
     if ((S.meta.catsVersion || 1) < CATS_VERSION) await migrateCats();
-    if ((S.meta.dataVersion || 0) < DATA_VERSION) await migrateData();
+    if (before) {
+      await migrateData();
+      news = whatChanged(before);
+    }
   } catch (err) {
     $('#main').replaceChildren(h('div', { class: 'card error' },
       h('p', {}, `Shramba ni dostopna: ${err?.message || err}`),
@@ -259,6 +308,17 @@ async function init() {
   if (standalone()) navigator.storage?.persist?.().catch(() => {});
   S.month = months().at(-1) || null;
   go('pregled');
+  if (news && S.tx.length) showNews(news);
+}
+
+function showNews(news) {
+  const dlg = $('#txdlg');
+  mount(dlg, h('form', { method: 'dialog', class: 'sheet-body' },
+    h('h2', { id: 'txdlg-title' }, 'Novo v Porabi 3.0'),
+    newsBody(news),
+    h('div', { class: 'sheet-actions' }, h('button', { class: 'btn primary', value: 'ok', type: 'submit' }, 'V redu')),
+  ));
+  if (!dlg.open) dlg.showModal();
 }
 
 // Enkraten popravek shranjenih podatkov: nakupi s kartico, knjiženi prek »OTP BANKA D.D.«, dobijo trgovca iz opisa.
@@ -270,12 +330,26 @@ async function migrateData() {
   S.meta.dataVersion = DATA_VERSION;
 }
 
+// Kaj je posodobitev spremenila v razvrstitvi – da uporabnik ve, zakaj so številke drugačne.
+const sortedState = () => ({
+  unc: new Set(S.tx.filter((t) => !S.catMap[t.cat] && !t.splits?.length).map((t) => t.id)),
+  internal: new Set(S.tx.filter((t) => t.internal).map((t) => t.id)),
+});
+function whatChanged(before) {
+  const freed = S.tx.filter((t) => before.internal.has(t.id) && !t.internal && t.amount < 0 && !notSpend(S.catMap[t.cat]?.type));
+  return { auto: S.tx.filter((t) => before.unc.has(t.id) && S.catMap[t.cat]).length, freed: freed.length, freedSum: -freed.reduce((a, t) => a + t.amount, 0) };
+}
+
 // Nove privzete kategorije (npr. »Med osebami (Flik)«) dodamo obstoječim uporabnikom in znova razvrstimo.
 async function migrateCats() {
+  const from = S.meta.catsVersion || 1;
   const have = new Set(S.cats.map((c) => c.id));
+  const hasInvest = S.cats.some((c) => c.type === 'investicija');
   const add = [];
   DEFAULT_CATEGORIES.forEach((c, i) => {
-    if (!have.has(c.id)) add.push({ ...c, order: i - 0.5 });
+    // Samo kategorije, ki so nove od zadnje posodobitve – izbrisanih ne vračamo.
+    if (have.has(c.id) || (CAT_SINCE[c.id] || 1) <= from || (c.type === 'investicija' && hasInvest)) return;
+    add.push({ ...c, order: i - 0.5 });
   });
   if (add.length) setCats([...S.cats, ...add]);
   const changed = recategorize();
@@ -313,21 +387,69 @@ async function checkUpdate() {
   toast(reg.installing || reg.waiting ? 'Nalagam novo verzijo …' : `Imaš najnovejšo verzijo (${VERSION}).`);
 }
 
-function go(view) {
+function go(view, { scroll = 0 } = {}) {
+  if (S.view !== view) S.sel = null;
   S.view = view;
   $('#title').textContent = TITLES[view];
   document.title = view === 'pregled' ? 'Poraba' : `${TITLES[view]} · Poraba`;
   document.querySelectorAll('.view').forEach((v) => (v.hidden = v.id !== `view-${view}`));
-  document.querySelectorAll('.tab').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
+  document.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
+  const prev = S.stack.at(-1);
+  const back = $('#back');
+  back.hidden = !prev;
+  back.textContent = prev ? `‹ ${prev.view === view ? 'Nazaj' : TITLES[prev.view]}` : '';
   render();
-  window.scrollTo(0, 0);
+  window.scrollTo(0, scroll);
+}
+
+// Tap v meniju: zavihek si zapomni, kje si bil; ponoven tap na istega gre na vrh.
+function tapNav(view) {
+  const same = S.view === view;
+  if (same && !S.stack.length) {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  S.scroll[S.view] = window.scrollY;
+  S.stack = [];
+  go(view, { scroll: same ? 0 : S.scroll[view] || 0 });
+}
+
+// Skok v podrobnosti (npr. iz Pregleda v transakcije kategorije) z možnostjo vrnitve na isto mesto.
+function drill(view, setup) {
+  const from = { view: S.view, scroll: window.scrollY, month: S.month, pMode: S.pMode, txMode: S.txMode, txSort: S.txSort, txLimit: S.txLimit, filter: { ...S.filter }, pushed: false };
+  try {
+    history.pushState({ poraba: S.stack.length + 1 }, '');
+    from.pushed = true;
+  } catch { /* brskalnik omejuje zgodovino – gumb nazaj dela tudi brez nje */ }
+  S.stack.push(from);
+  setup?.();
+  go(view);
+}
+function goBack() {
+  const p = S.stack.pop();
+  if (!p) return;
+  Object.assign(S, { pMode: p.pMode, txMode: p.txMode, txSort: p.txSort, txLimit: p.txLimit, filter: p.filter });
+  if (months().includes(p.month)) S.month = p.month;
+  go(p.view, { scroll: p.scroll });
 }
 
 function render() {
-  IDX = null;
-  MAIN = undefined;
+  stale();
+  const eye = $('#eye');
+  eye.setAttribute('aria-pressed', String(isHidden()));
+  eye.setAttribute('aria-label', isHidden() ? 'Pokaži zneske' : 'Skrij zneske');
+  $('.tab[data-view=uvoz]').classList.toggle('dot', missingNow().length > 0);
   ({ pregled: renderPregled, analiza: renderAnaliza, transakcije: renderTx, nacrt: renderNacrt, uvoz: renderUvoz, nastavitve: renderNastavitve })[S.view]();
   laterReload();
+}
+
+// Računi z manjkajočimi izpiski. Izpisek za pretekli mesec prve dni v mesecu še ni na voljo, zato ga takrat ne pogrešamo.
+function missingNow() {
+  const now = new Date();
+  const lastYm = addMonths(localIso(now).slice(0, 7), -1);
+  return missingMonths(S.batches, S.tx, now)
+    .map((x) => ({ ...x, missing: x.missing.filter((m) => now.getDate() > 5 || m !== lastYm) }))
+    .filter((x) => x.missing.length);
 }
 // Čakajoča nova verzija: naložimo jo malo po izrisu (da se obvestilo še vidi), če je aplikacija takrat prosta.
 function laterReload() {
@@ -356,7 +478,7 @@ function monthBar(onChange, allowAll = false) {
 function backupBanner() {
   if (!needsBackup()) return null;
   const last = S.meta.lastBackup;
-  const why = !last ? 'Varnostne kopije še nisi naredil.' : S.meta.lastImport > last ? 'Po zadnjem uvozu nisi naredil varnostne kopije.' : `Zadnja varnostna kopija je stara ${daysSince(last)} dni.`;
+  const why = !last ? 'Varnostne kopije še nisi naredil.' : S.meta.lastImport > last ? 'Po zadnjem uvozu nisi naredil varnostne kopije.' : `Zadnja varnostna kopija je stara ${daysSince(last)}\u00a0${plural(daysSince(last), 'dan', 'dni', 'dni', 'dni')}.`;
   return h('div', { class: 'banner' },
     h('p', {}, h('strong', {}, why), ' Podatki so samo na tem telefonu.'),
     h('button', { class: 'btn small', type: 'button', onclick: () => exportBackup() }, 'Izvozi kopijo'),
@@ -382,7 +504,7 @@ function empty(title, text, action) {
   return h('div', { class: 'card empty' }, h('h2', {}, title), h('p', { class: 'muted' }, text), action);
 }
 
-const importBtn = () => h('button', { class: 'btn primary block', type: 'button', onclick: () => go('uvoz') }, 'Uvozi izpisek');
+const importBtn = () => h('button', { class: 'btn primary block', type: 'button', onclick: () => tapNav('uvoz') }, 'Uvozi izpisek');
 
 function limitRow(c, spent) {
   const pct = c.limit > 0 ? spent / c.limit : 0;
@@ -412,7 +534,8 @@ function barChart({ items, avg = null, onTap = null, diverging = false, ariaLabe
   const span = Math.max(1, maxV - minV);
   const y = (v) => top + ((maxV - v) / span) * (bottom - top);
   const zero = y(0);
-  const step = Math.ceil(n / 12);
+  const step = Math.ceil(n / (n > 14 ? 6 : 12)); // dolga obdobja: manj oznak, z letnico
+  const selI = items.findIndex((x) => x.sel);
   const g = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'trend', role: 'img', 'aria-label': ariaLabel });
   g.append(s('line', { x1: 0, x2: W, y1: zero, y2: zero, class: 'axis' }));
   items.forEach((x, i) => {
@@ -431,7 +554,8 @@ function barChart({ items, avg = null, onTap = null, diverging = false, ariaLabe
         : `M${x0},${zero} V${yv - r} A${r},${r} 0 0 0 ${x0 + r},${yv} H${x0 + bw - r} A${r},${r} 0 0 0 ${x0 + bw},${yv - r} V${zero} Z`;
       grp.append(s('path', { d, class: 'tfill' }));
     }
-    if (i % step === 0 || x.sel) grp.append(s('text', { x: cx, y: H - 12, class: 'tlabel', 'text-anchor': 'middle' }, x.label));
+    const crowded = step > 1 && selI >= 0 && !x.sel && Math.abs(i - selI) < step * 0.8;
+    if ((i % step === 0 && !crowded) || x.sel) grp.append(s('text', { x: n > 14 ? Math.min(Math.max(cx, 16), W - 16) : cx, y: H - 12, class: 'tlabel', 'text-anchor': 'middle' }, x.label));
     if (x.sel && showValue && x.has) {
       const ty = v >= 0 ? Math.max(12, yv - 6) : Math.min(H - 26, yv + 14);
       grp.append(s('text', { x: Math.min(Math.max(cx, 36), W - 36), y: ty, class: 'tvalue', 'text-anchor': 'middle' }, diverging ? signed(v) : money(v)));
@@ -473,7 +597,7 @@ function changeBadge(ch) {
   return h('span', { class: `chg ${p > 0 ? 'up' : 'down'}`, title: ch.label }, `${p > 0 ? '↑' : '↓'} ${Math.abs(p)} %`);
 }
 
-const monthShortYear = (ym) => `${monthShort(ym)} ${ym.slice(2, 4)}`;
+const axisMonth = (ym, n) => (n > 14 ? monthShortYear(ym) : monthShort(ym));
 
 function modeSeg() {
   return h('div', { class: 'seg', role: 'tablist' },
@@ -485,90 +609,148 @@ function modeSeg() {
 function renderPregled() {
   const root = $('#view-pregled');
   if (!S.tx.length) {
-    mount(root, installHint(), empty('Še ni podatkov', 'Uvozi prvi mesečni izpisek iz Bank@Net (PDF). Prebere se samo na tem telefonu.', importBtn()));
+    mount(root, installHint(),
+      empty('Še ni podatkov', 'Uvozi prvi mesečni izpisek iz Bank@Net (PDF). Prebere se samo na tem telefonu.', importBtn()),
+      h('p', { class: 'center' }, h('button', { class: 'linkbtn', type: 'button', onclick: () => $('#jsonpick').click() }, 'Imam varnostno kopijo')));
     return;
   }
   if (S.pMode === 'obdobje') return renderPeriod(root);
   const st = monthStats(S.month);
   const net = st.income - st.spend;
   const prev = months().filter((m) => m < S.month).slice(-6);
+  const cov = coverage(S.batches, S.month, mainAccount());
+  const dr = cov?.partial ? null : drivers(index(), S.month, prev, S.catMap, { aliases: aliases() });
+  const prevText = (n) => (n === 1 ? 'prejšnjega meseca' : `prejšnjih ${n} mesecev`);
   let compare = null;
-  if (prev.length) {
-    const avg = Math.round(prev.reduce((a, m) => a + monthStats(m).spend, 0) / prev.length);
-    if (avg > 0) {
-      const pct = Math.round(((st.spend - avg) / avg) * 100);
-      compare = h('p', { class: 'muted small compare' },
-        `Poraba je ${Math.abs(pct)} % ${pct >= 0 ? 'večja' : 'manjša'} od povprečja ${prev.length === 1 ? 'prejšnjega meseca' : `prejšnjih ${prev.length} mesecev`} (${money(avg)}).`);
-    }
+  if (cov?.partial) compare = `Izpisek sega do ${shortDate(cov.end)}, zato meseca še ne primerjam z drugimi.`;
+  else if (dr?.avg > 0) {
+    const pct = Math.round((dr.diff / dr.avg) * 100);
+    compare = pct === 0 ? `Toliko kot povprečje ${prevText(dr.n)}.` : `${Math.abs(pct)}\u00a0% ${pct > 0 ? 'več' : 'manj'} od povprečja ${prevText(dr.n)} (${money(dr.avg)}).`;
   }
 
   const maxExp = Math.max(1, ...st.exp.map((e) => e.v));
   const maxInc = Math.max(1, ...st.inc.map((e) => e.v));
-  const catRow = (e, total, isInc) => h('button', { class: `catrow${e.id === null ? ' unc' : ''}`, type: 'button', onclick: () => openTxFilter({ cat: e.id }) },
-    h('span', { class: 'catname' }, e.id === null ? (isInc ? 'Nerazvrščeni prilivi' : 'Nerazvrščeno') : catName(e.id)),
+  const maxInv = Math.max(1, ...st.inv.map((e) => e.v));
+  const catRow = (e, total, max, noCat = 'Nerazvrščeno') => h('button', { class: `catrow${e.id === null ? ' unc' : ''}`, type: 'button', onclick: () => openTxFilter({ cat: e.id }) },
+    h('span', { class: 'catname' }, e.id === null ? noCat : catName(e.id)),
     h('span', { class: 'catval' }, money(e.v)),
-    h('span', { class: 'bar' }, h('span', { class: 'fill', style: { width: `${Math.max(1.5, (e.v / (isInc ? maxInc : maxExp)) * 100)}%` } })),
-    h('span', { class: 'catpct muted' }, total > 0 ? `${Math.round((e.v / total) * 100)} %` : ''),
+    h('span', { class: 'bar' }, h('span', { class: 'fill', style: { width: `${Math.min(100, Math.max(1.5, (e.v / max) * 100))}%` } })),
+    h('span', { class: 'catpct muted' }, total > 0 ? `${Math.round((e.v / total) * 100)} %` : ''),
   );
 
   const limited = S.cats.filter((c) => c.type === 'odhodek' && c.limit > 0);
   const spentBy = Object.fromEntries(st.exp.map((e) => [e.id, e.v]));
   const limitsCard = limited.length ? h('div', { class: 'card' },
-    h('div', { class: 'cardhead' }, h('h3', {}, 'Limiti'), h('button', { class: 'linkbtn', type: 'button', onclick: () => { S.editLimits = true; go('nacrt'); } }, 'Uredi')),
+    h('div', { class: 'cardhead' }, h('h3', {}, 'Limiti'), h('button', { class: 'linkbtn', type: 'button', onclick: () => drill('nacrt', () => { S.editLimits = true; }) }, 'Uredi')),
     limited.map((c) => limitRow(c, spentBy[c.id] || 0)),
   ) : null;
 
   const rec = recurring().filter((r) => !r.hidden && r.status === 'aktivno');
-  const recCard = rec.length ? h('button', { class: 'card linkcard', type: 'button', onclick: () => go('nacrt') },
-    h('span', {}, h('strong', {}, 'Ponavljajoči stroški'), h('span', { class: 'muted small block' }, `${rec.length} ${plural(rec.length, 'aktiven', 'aktivna', 'aktivni', 'aktivnih')} · ${money(rec.reduce((a, r) => a + r.yearly, 0))} na leto`)),
+  const next = rec.length ? upcoming(rec, localIso()).list[0] : null;
+  const recCard = rec.length ? h('button', { class: 'card linkcard', type: 'button', onclick: () => drill('nacrt') },
+    h('span', {}, h('strong', {}, 'Ponavljajoči stroški'),
+      h('span', { class: 'muted small block' }, `${rec.length} ${plural(rec.length, 'aktiven', 'aktivna', 'aktivni', 'aktivnih')} · ${money(rec.reduce((a, r) => a + r.yearly, 0))} na leto`),
+      next ? h('span', { class: 'muted small block' }, `Naslednji ${shortDate(next.date)}: ${next.name}`) : null),
     h('span', { class: 'linkval' }, `${money(rec.reduce((a, r) => a + r.monthly, 0))}`, h('span', { class: 'muted small block' }, 'na mesec')),
   ) : null;
 
   const top = merchants(S.tx, { aliases: aliases(), catMap: S.catMap, scope: (t) => t.month === S.month }).filter((m) => m.spend > 0).slice(0, 5);
   const topCard = top.length ? h('div', { class: 'card' },
-    h('div', { class: 'cardhead' }, h('h3', {}, 'Največ porabiš pri'), h('button', { class: 'linkbtn', type: 'button', onclick: () => { S.txMode = 'merchants'; S.filter = { q: '', cat: undefined, all: false, gkey: null, tag: null }; go('transakcije'); } }, 'Vsi')),
+    h('div', { class: 'cardhead' }, h('h3', {}, 'Največ porabiš pri'), h('button', { class: 'linkbtn', type: 'button', onclick: () => drill('transakcije', () => { S.txMode = 'merchants'; S.filter = noFilter(); }) }, 'Vsi')),
     h('ol', { class: 'toplist' }, top.map((m) => h('li', {}, h('button', { type: 'button', class: 'toprow', onclick: () => openTxFilter({ gkey: m.gkey, name: m.name }) },
       h('span', { class: 'catname' }, m.name), h('span', { class: 'muted small' }, `${m.count}×`), h('span', { class: 'catval' }, money(m.spend)))))),
   ) : null;
 
+  const attention = alerts(S.tx, S.month, { catMap: S.catMap, aliases: aliases(), recurring: recurring(), done: S.meta.alertsDone || [] });
+
   mount(root,
     installHint(),
     backupBanner(),
+    dataBanner(),
     modeSeg(),
     monthBar(renderPregled),
     h('div', { class: 'kpis' },
-      h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Poraba'), h('span', { class: 'kpiv' }, money(st.spend))),
+      h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Poraba'), h('span', { class: 'kpiv' }, money(st.spend)),
+        compare ? h('span', { class: 'kpis-sub muted small' }, compare) : null,
+        st.spreadUsed ? h('span', { class: 'kpis-sub muted small' }, 'Vključuje dele stroškov, ki si jih razdelil na več mesecev.') : null),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Prihodki'), h('span', { class: 'kpiv' }, money(st.income))),
-      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Razlika'), h('span', { class: `kpiv ${net < 0 ? 'neg' : 'pos'}` }, signed(net))),
+      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Ostane'), h('span', { class: `kpiv ${net < 0 ? 'neg' : 'pos'}` }, signed(net)),
+        st.invest ? h('span', { class: 'kpis-sub muted small' }, `na stran ${money(st.invest)}`) : null),
+      balanceKpi(),
     ),
-    compare,
-    st.spreadUsed ? h('p', { class: 'muted small compare' }, 'Vključuje dele stroškov, ki si jih razdelil na več mesecev.') : null,
     st.unc ? h('button', { class: 'callout', type: 'button', onclick: () => openQuick('unc') },
       h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '!'),
       h('span', {}, h('strong', {}, `${txWord(st.unc)} brez kategorije.`), ' Tapni za hitro razvrščanje po prejemnikih.'),
     ) : null,
+    alertsCard(attention, {
+      all: S.alertsAll,
+      onAll: () => { S.alertsAll = true; renderPregled(); },
+      onOpen: (a) => (a.type === 'dvojno' || a.type === 'velik' ? openTx(a.t) : openTxFilter({ gkey: groupKey(a.t, aliases()), name: a.name, all: true })),
+      onDone: doneAlert,
+    }),
+    driversCard(dr, { catName, monthsLabel: prevText, onCat: (cat) => openTxFilter({ cat }) }),
+    missingHint(),
     ownHint(S.month),
     limitsCard,
     h('div', { class: 'card' },
       h('h3', {}, 'Poraba po kategorijah'),
-      st.exp.length ? h('div', { class: 'catlist' }, st.exp.map((e) => catRow(e, st.spend, false))) : h('p', { class: 'muted' }, 'Ta mesec ni odlivov.'),
+      st.exp.length ? h('div', { class: 'catlist' }, st.exp.map((e) => catRow(e, st.spend, maxExp))) : h('p', { class: 'muted' }, 'Ta mesec ni odlivov.'),
     ),
     recCard,
     topCard,
-    st.inc.length ? h('div', { class: 'card' }, h('h3', {}, 'Prihodki'), h('div', { class: 'catlist' }, st.inc.map((e) => catRow(e, st.income, true)))) : null,
+    st.inc.length ? h('div', { class: 'card' }, h('h3', {}, 'Prihodki'), h('div', { class: 'catlist' }, st.inc.map((e) => catRow(e, st.income, maxInc, 'Nerazvrščeni prilivi')))) : null,
+    st.inv.length ? h('div', { class: 'card' }, h('h3', {}, 'Na stran'), h('p', { class: 'muted small' }, 'Varčevanje in investicije ne štejejo v porabo.'), h('div', { class: 'catlist' }, st.inv.map((e) => catRow(e, st.invest, maxInv)))) : null,
     trendCard(),
   );
 }
 
+// Stanje na računih ob koncu meseca (iz tekočega stanja v izpiskih).
+function balanceKpi() {
+  const me = monthEnd(bal(), S.month);
+  if (!me) return null;
+  const sub = me.per.length > 1 ? me.per.map((x) => `${accountName(x.account)} ${money(x.v)}`).join(' · ') : '';
+  const lack = me.missing.length ? `brez: ${me.missing.map(accountName).join(', ')}` : '';
+  return h('button', { class: 'kpi tap wide', type: 'button', onclick: () => { drill('analiza', () => { S.an.account = null; }); $('#an-stanje')?.scrollIntoView(); } },
+    h('span', { class: 'kpil' }, `Stanje ${shortDate(me.date)}`), h('span', { class: `kpiv${me.sum < 0 ? ' neg' : ''}` }, money(me.sum)),
+    sub || lack ? h('span', { class: 'kpis-sub muted small' }, [sub, lack].filter(Boolean).join(' · ')) : null);
+}
+
+async function doneAlert(a) {
+  const before = S.meta.alertsDone || [];
+  await saveMeta('alertsDone', [...before, a.id].slice(-500));
+  render();
+  toast('Ne bo se več pokazalo', { label: 'Razveljavi', fn: async () => { await saveMeta('alertsDone', before); render(); } });
+}
+
+// Shranjene transakcije se ne ujemajo z izpiskom – pokažemo takoj, ker so potem napačni vsi seštevki.
+function dataBanner() {
+  const bad = integrity(S.tx, S.batches).problems.filter((p) => p.type === 'vsota').length;
+  if (!bad) return null;
+  return h('div', { class: 'banner' },
+    h('p', {}, h('strong', {}, `${bad} ${plural(bad, 'izpisek se ne ujema', 'izpiska se ne ujemata', 'izpiski se ne ujemajo', 'izpiskov se ne ujema')} z banko.`), ' Nekateri seštevki so lahko napačni.'),
+    h('button', { class: 'btn small', type: 'button', onclick: () => { drill('nastavitve'); $('#set-check')?.scrollIntoView(); } }, 'Poglej'),
+  );
+}
+
+function missingHint() {
+  const mm = missingNow();
+  if (!mm.length) return null;
+  const n = mm.reduce((a, x) => a + x.missing.length, 0);
+  const what = mm.map((x) => `${accountName(x.account)}: ${x.missing.slice(-2).map(monthName).join(', ')}${x.missing.length > 2 ? ` in še ${x.missing.length - 2}` : ''}`).join(' · ');
+  return h('button', { class: 'hint wide', type: 'button', onclick: () => drill('uvoz') },
+    h('p', {}, h('strong', {}, `${plural(n, 'Manjka', 'Manjkata', 'Manjkajo', 'Manjka')} ${n} ${plural(n, 'izpisek', 'izpiska', 'izpiski', 'izpiskov')}. `), what),
+    h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'));
+}
+
 // Koliko je šlo ta mesec na tvoje druge račune, katerih izpiskov še nisi uvozil.
 function ownHint(month) {
-  const ot = ownTargets(S.tx.filter((t) => t.month === month));
+  const ot = ownTargets(S.tx.filter((t) => t.month === month), S.catMap);
   const sum = ot.accounts.reduce((a, x) => a + x.total, 0) + ot.flik.total;
   if (sum <= 0) return null;
   const parts2 = ot.accounts.map((a) => `••••${a.iban.slice(-4)}: ${money(a.total)}`);
   if (ot.flik.total) parts2.push(`Flik sebi: ${money(ot.flik.total)}`);
-  return h('button', { class: 'hint wide', type: 'button', onclick: () => go('nastavitve') },
-    h('p', {}, h('strong', {}, `${money(sum)} je šlo na tvoje druge račune`), ` (${parts2.join(', ')}). Kaj si s tem kupil, je na izpisku tistega računa – uvozi ga, pa bo vidno.`),
+  return h('button', { class: 'hint wide', type: 'button', onclick: () => { drill('nastavitve'); $('#set-accounts')?.scrollIntoView(); } },
+    h('p', {}, h('strong', {}, `${money(sum)} je šlo na tvoje druge račune`), ` (${parts2.join(', ')}). Če si s tem kupoval, uvozi izpisek tistega računa. Če varčuješ, to označi tukaj.`),
     h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'),
   );
 }
@@ -590,7 +772,6 @@ function trendCard() {
 // ---------- ANALIZA ----------
 function renderAnaliza() {
   const root = $('#view-analiza');
-  IDX = null;
   renderAnalitika(root, {
     st: S.an,
     tx: S.tx,
@@ -606,6 +787,7 @@ function renderAnaliza() {
     catName,
     nameOf,
     openTx,
+    balances: bal(),
     rerender: renderAnaliza,
     emptyView: () => [installHint(), empty('Še ni podatkov', 'Uvozi mesečne izpiske iz Bank@Net (PDF) – analiza se izriše iz njih.', importBtn())],
   });
@@ -614,7 +796,8 @@ function renderAnaliza() {
 // ---------- PREGLED: obdobje in trendi ----------
 function renderPeriod(root) {
   const ms = months();
-  const avail = Object.fromEntries(PERIODS.map(([k]) => [k, periodRange(ms, k).filter((m) => ms.includes(m)).length]));
+  const periods = usefulPeriods(ms);
+  const avail = Object.fromEntries(periods.map(([k]) => [k, periodRange(ms, k).filter((m) => ms.includes(m)).length]));
   if (!avail[S.period]) S.period = 'vse';
   const range = periodRange(ms, S.period);
   const pa = periodAnalysis(index(), range, S.catMap, ms);
@@ -624,7 +807,7 @@ function renderPeriod(root) {
   const uncTx = S.tx.filter((t) => range.includes(t.month) && txMatchesCat(t, null)).length;
   const ins = periodInsights(pa, { names: cn, fmt: money, monthName, topMerchant: topM[0] || null, recurringMonthly: rec.reduce((a, r) => a + r.monthly, 0), uncTx });
 
-  const chips = h('div', { class: 'chips' }, PERIODS.map(([k, label]) => h('button', {
+  const chips = h('div', { class: 'chips' }, periods.map(([k, label]) => h('button', {
     class: `chip${S.period === k ? ' on' : ''}`,
     type: 'button',
     disabled: avail[k] ? null : true,
@@ -636,9 +819,9 @@ function renderPeriod(root) {
     const act = i.cat !== undefined ? () => openCategory(i.cat, range)
       : i.month ? () => { S.pMode = 'mesec'; S.month = i.month; renderPregled(); window.scrollTo(0, 0); }
       : i.gkey ? () => openTxFilter({ gkey: i.gkey, name: i.name, all: true })
-      : i.rec ? () => go('nacrt')
+      : i.rec ? () => drill('nacrt')
       : i.unc ? () => openTxFilter({ cat: null, all: true })
-      : i.tip ? () => go('uvoz') : null;
+      : i.tip ? () => drill('uvoz') : null;
     return h(act ? 'button' : 'div', { class: 'insight', type: act ? 'button' : null, onclick: act },
       h('span', { class: `ins-icon ${i.tone}`, 'aria-hidden': 'true' }, i.icon),
       h('span', { class: 'ins-text' }, i.text),
@@ -646,8 +829,9 @@ function renderPeriod(root) {
     );
   };
 
-  const spendItems = pa.months.map((x) => ({ key: x.m, label: monthShort(x.m), v: x.spend, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? money(x.spend) : 'ni podatkov'}` }));
-  const netItems = pa.months.map((x) => ({ key: x.m, label: monthShort(x.m), v: x.has ? x.income - x.spend : 0, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? signed(x.income - x.spend) : 'ni podatkov'}` }));
+  const spendItems = pa.months.map((x) => ({ key: x.m, label: axisMonth(x.m, range.length), v: x.spend, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? money(x.spend) : 'ni podatkov'}` }));
+  const invItems = pa.months.map((x) => ({ key: x.m, label: axisMonth(x.m, range.length), v: x.invest, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? money(x.invest) : 'ni podatkov'}` }));
+  const netItems = pa.months.map((x) => ({ key: x.m, label: axisMonth(x.m, range.length), v: x.has ? x.income - x.spend : 0, has: x.has, sel: x.has && x.m === S.month, title: `${monthName(x.m)}: ${x.has ? signed(x.income - x.spend) : 'ni podatkov'}` }));
   const toMonth = (x) => { if (x.has) { S.pMode = 'mesec'; S.month = x.key; renderPregled(); window.scrollTo(0, 0); } };
 
   const catRows = pa.categories.map((c) => h('button', { class: `trow${c.id === null ? ' unc' : ''}`, type: 'button', onclick: () => openCategory(c.id, range) },
@@ -670,6 +854,7 @@ function renderPeriod(root) {
       h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Povprečna poraba na mesec'), h('span', { class: 'kpiv' }, money(pa.avgSpend))),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Skupaj porabljeno'), h('span', { class: 'kpiv' }, money(pa.spend))),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, pa.avgNet < 0 ? 'Primanjkljaj na mesec' : pa.rate === null ? 'Ostane na mesec' : `Ostane na mesec · ${Math.round(pa.rate * 100)} %`), h('span', { class: `kpiv ${pa.avgNet < 0 ? 'neg' : 'pos'}` }, signed(pa.avgNet))),
+      pa.invest ? h('div', { class: 'kpi wide' }, h('span', { class: 'kpil' }, 'Na stran (varčevanje, investicije)'), h('span', { class: 'kpiv' }, money(pa.invest)), h('span', { class: 'kpis-sub muted small' }, `${money(Math.round(pa.invest / Math.max(1, pa.n)))} na mesec, ne šteje v porabo`)) : null,
     ),
     ins.length ? h('div', { class: 'card' }, h('h3', {}, 'Ugotovitve'), h('div', { class: 'insights' }, ins.map(insightRow))) : null,
     h('div', { class: 'card' },
@@ -682,6 +867,10 @@ function renderPeriod(root) {
       barChart({ items: netItems, diverging: true, onTap: toMonth, showValue: false, ariaLabel: 'Prihodki minus poraba po mesecih' }),
       lastNet ? h('p', { class: 'small chartnote' }, `${cap(monthName(lastNet.m))}: `, h('strong', { class: lastNet.income - lastNet.spend < 0 ? 'negt' : 'post' }, signed(lastNet.income - lastNet.spend))) : null,
       h('p', { class: 'muted small' }, 'Prihodki minus poraba. Zeleno: ostalo ti je, rdeče: porabil si več, kot si dobil.'),
+    ) : null,
+    pa.invest > 0 ? h('div', { class: 'card' },
+      h('h3', {}, 'Na stran po mesecih'),
+      barChart({ items: invItems, avg: pa.invest / Math.max(1, pa.n), onTap: toMonth, ariaLabel: 'Varčevanje in investicije po mesecih' }),
     ) : null,
     h('div', { class: 'card' },
       h('h3', {}, 'Kategorije skozi čas'),
@@ -710,7 +899,7 @@ function openCategory(catId, range) {
   const pa = periodAnalysis(index(), range, S.catMap, ms);
   const c = pa.categories.find((x) => x.id === catId) || { total: 0, avg: 0, series: range.map(() => 0), change: null };
   const name = catId === null ? 'Nerazvrščeno' : catName(catId);
-  const items = range.map((m, i) => ({ key: m, label: monthShort(m), v: c.series[i] || 0, has: ms.includes(m), sel: i === range.length - 1, title: `${monthName(m)}: ${money(c.series[i] || 0)}` }));
+  const items = range.map((m, i) => ({ key: m, label: axisMonth(m, range.length), v: c.series[i] || 0, has: ms.includes(m), sel: i === range.length - 1, title: `${monthName(m)}: ${money(c.series[i] || 0)}` }));
   const mer = merchantsInCategory(S.tx, range, catId, aliases()).slice(0, 8);
   const ch = c.change;
   const row = (label, val) => h('div', { class: 'dl' }, h('dt', {}, label), h('dd', {}, val));
@@ -738,9 +927,12 @@ function openCategory(catId, range) {
 }
 
 function openTxFilter({ cat, gkey = null, name = '', tag = null, all = false }) {
-  S.txMode = 'list';
-  S.filter = { q: '', cat, all, gkey, gname: name, tag };
-  go('transakcije');
+  drill('transakcije', () => {
+    S.txMode = 'list';
+    S.txLimit = TX_PAGE;
+    S.txSort = 'datum';
+    S.filter = { ...noFilter(), cat, all, gkey, gname: name, tag };
+  });
 }
 
 // ---------- TRANSAKCIJE ----------
@@ -749,90 +941,225 @@ function txMatchesCat(t, cat) {
   return cat === null ? ps.some((p) => !S.catMap[p.cat]) : ps.some((p) => p.cat === cat);
 }
 
+// Seznam po trenutnih filtrih. Vsota ne vključuje prenosov in denarja na stran, zato se ujema s Pregledom.
+function txList() {
+  const f = S.filter;
+  const al = aliases();
+  const accs = accountsList();
+  let list = S.tx.filter((t) => f.all || t.month === S.month);
+  if (f.cat !== undefined) list = list.filter((t) => txMatchesCat(t, f.cat));
+  if (f.gkey) list = list.filter((t) => groupKey(t, al) === f.gkey);
+  if (f.tag) list = list.filter((t) => (t.tags || []).includes(f.tag));
+  if (f.q.trim()) {
+    const hit = searcher(f.q);
+    list = list.filter((t) => hit(t, [t.display, nameOf(t), t.name, t.opis, t.ref, catName(t.cat), ...(t.splits || []).map((p) => catName(p.cat)), ...(t.tags || []), accs.length > 1 ? accountName(t.account) : ''].join(' ')));
+  }
+  if (S.txSort === 'znesek') list.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount) || b.date.localeCompare(a.date));
+  else list.sort((a, b) => b.date.localeCompare(a.date) || b.order - a.order);
+  return list;
+}
+const isMove = (t) => parts(t).every((p) => notSpend(S.catMap[p.cat]?.type));
+
 function renderTx() {
   const root = $('#view-transakcije');
   if (!S.tx.length) {
     mount(root, empty('Ni transakcij', 'Najprej uvozi izpisek.', importBtn()));
     return;
   }
+  const mode = (m) => () => { S.txMode = m; S.sel = null; S.txLimit = TX_PAGE; renderTx(); };
   const seg = h('div', { class: 'seg', role: 'tablist' },
-    h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.txMode === 'list'), class: S.txMode === 'list' ? 'on' : '', onclick: () => { S.txMode = 'list'; renderTx(); } }, 'Transakcije'),
-    h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.txMode === 'merchants'), class: S.txMode === 'merchants' ? 'on' : '', onclick: () => { S.txMode = 'merchants'; renderTx(); } }, 'Prejemniki'),
+    h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.txMode === 'list'), class: S.txMode === 'list' ? 'on' : '', onclick: mode('list') }, 'Transakcije'),
+    h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.txMode === 'merchants'), class: S.txMode === 'merchants' ? 'on' : '', onclick: mode('merchants') }, 'Prejemniki'),
   );
   if (S.txMode === 'merchants') return renderMerchants(root, seg);
 
   const f = S.filter;
-  const al = aliases();
-  const q = f.q.trim().toLowerCase();
-  let list = S.tx.filter((t) => f.all || t.month === S.month);
-  if (f.cat !== undefined) list = list.filter((t) => txMatchesCat(t, f.cat));
-  if (f.gkey) list = list.filter((t) => groupKey(t, al) === f.gkey);
-  if (f.tag) list = list.filter((t) => (t.tags || []).includes(f.tag));
-  if (q) list = list.filter((t) => [t.display, nameOf(t), t.name, t.opis, t.ref, catName(t.cat), ...(t.tags || [])].join(' ').toLowerCase().includes(q));
-  list.sort((a, b) => b.date.localeCompare(a.date) || b.order - a.order);
-
-  const tags = tagsAll();
+  const set = (patch) => () => { Object.assign(f, patch); S.txLimit = TX_PAGE; if (S.sel) S.sel = new Set(); renderTx(); };
   const chips = h('div', { class: 'chips' },
-    h('button', { class: `chip${f.cat === undefined && !f.gkey && !f.tag ? ' on' : ''}`, type: 'button', onclick: () => { Object.assign(f, { cat: undefined, gkey: null, tag: null }); renderTx(); } }, 'Vse'),
-    h('button', { class: `chip${f.cat === null ? ' on' : ''}`, type: 'button', onclick: () => { f.cat = null; renderTx(); } }, 'Nerazvrščeno'),
-    f.cat ? h('button', { class: 'chip on', type: 'button', onclick: () => { f.cat = undefined; renderTx(); } }, `${catName(f.cat)} ×`) : null,
-    f.gkey ? h('button', { class: 'chip on', type: 'button', onclick: () => { f.gkey = null; renderTx(); } }, `${f.gname || 'Prejemnik'} ×`) : null,
-    h('button', { class: `chip${f.all ? ' on' : ''}`, type: 'button', onclick: () => { f.all = !f.all; renderTx(); } }, 'Vsi meseci'),
-    tags.map((tg) => h('button', { class: `chip tagchip${f.tag === tg ? ' on' : ''}`, type: 'button', onclick: () => { f.tag = f.tag === tg ? null : tg; renderTx(); } }, `#${tg}`)),
+    h('button', { class: `chip${f.cat === undefined && !f.gkey && !f.tag ? ' on' : ''}`, type: 'button', onclick: set({ cat: undefined, gkey: null, tag: null }) }, 'Vse'),
+    h('button', { class: `chip${f.cat === null ? ' on' : ''}`, type: 'button', onclick: set({ cat: f.cat === null ? undefined : null }) }, 'Nerazvrščeno'),
+    f.cat ? h('button', { class: 'chip on', type: 'button', onclick: set({ cat: undefined }) }, `${catName(f.cat)} ×`) : null,
+    f.gkey ? h('button', { class: 'chip on', type: 'button', onclick: set({ gkey: null }) }, `${f.gname || 'Prejemnik'} ×`) : null,
+    h('button', { class: `chip${f.all ? ' on' : ''}`, type: 'button', 'aria-pressed': String(!!f.all), onclick: set({ all: !f.all }) }, 'Vsi meseci'),
+    h('button', { class: `chip${S.txSort === 'znesek' ? ' on' : ''}`, type: 'button', 'aria-pressed': String(S.txSort === 'znesek'), onclick: () => { S.txSort = S.txSort === 'znesek' ? 'datum' : 'znesek'; S.txLimit = TX_PAGE; renderTx(); } }, 'Po znesku'),
+    tagsAll().map((tg) => h('button', { class: `chip tagchip${f.tag === tg ? ' on' : ''}`, type: 'button', onclick: set({ tag: f.tag === tg ? null : tg }) }, `#${tg}`)),
   );
-  const search = h('input', { class: 'search', type: 'search', placeholder: 'Išči prejemnika, opis, oznako …', value: f.q, 'aria-label': 'Iskanje', autocorrect: 'off', enterkeyhint: 'search' });
+  // Iskalno polje med tipkanjem ostane isto (izrišemo samo seznam), da tipkovnica in kazalec ne skačeta.
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Išči ime, opis, znesek (npr. >100) …', value: f.q, 'aria-label': 'Iskanje', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', enterkeyhint: 'search' });
   search.addEventListener('input', () => {
     f.q = search.value;
+    S.txLimit = TX_PAGE;
     clearTimeout(renderTx.t);
-    renderTx.t = setTimeout(() => {
-      renderTx();
-      const el = $('#view-transakcije .search');
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    }, 250);
+    renderTx.t = setTimeout(update, 120);
   });
+  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') search.blur(); });
 
-  const rows = [];
-  const multiAcc = accountsList().length > 1;
-  let curDay = null;
-  for (const t of list) {
-    if (t.date !== curDay) {
-      curDay = t.date;
-      rows.push(h('h4', { class: 'dayhead' }, dayLabel(t.date)));
-    }
-    const split = t.splits?.length;
-    const unc = !split && !S.catMap[t.cat];
-    rows.push(h('button', { class: 'txrow', type: 'button', onclick: () => openTx(t) },
-      h('span', { class: 'txmain' },
-        h('span', { class: 'txname' }, nameOf(t)),
-        h('span', { class: 'txsub' },
-          h('span', { class: `tag${unc ? ' warn' : ''}` }, split ? `Razdeljeno na ${split} ${plural(split, 'del', 'dela', 'dele', 'delov')}` : catName(t.cat)),
-          t.spread > 1 ? h('span', { class: 'tag' }, `÷${t.spread} mes.`) : null,
-          multiAcc ? h('span', { class: 'tag acc' }, accountName(t.account)) : null,
-          (t.tags || []).map((tg) => h('span', { class: 'tag tagchip' }, `#${tg}`)),
-          ' ', KIND_LABEL[t.kind] || ''),
+  const body = h('div', {});
+  const selbar = h('div', { class: 'selbar', role: 'region', 'aria-label': 'Izbrane transakcije' });
+  let list = [];
+  let more = null;
+
+  function paintBar() {
+    selbar.hidden = !S.sel;
+    if (!S.sel) return;
+    const chosen = S.tx.filter((t) => S.sel.has(t.id));
+    const allOn = list.length > 0 && list.every((t) => S.sel.has(t.id));
+    mount(selbar,
+      h('div', { class: 'selinfo' },
+        h('strong', {}, chosen.length ? `${txWord(chosen.length)} · ${signed(chosen.reduce((a, t) => a + t.amount, 0))}` : 'Tapni transakcije'),
+        h('button', { class: 'linkbtn', type: 'button', onclick: () => { S.sel = new Set(allOn ? [] : list.map((t) => t.id)); update(); } }, allOn ? 'Nobena' : `Vse (${list.length})`),
       ),
-      h('span', { class: `txamt${t.amount > 0 ? ' pos' : ''}` }, signed(t.amount)),
-    ));
+      h('div', { class: 'selacts' },
+        h('button', { class: 'btn', type: 'button', onclick: () => { S.sel = null; update(); } }, 'Prekliči'),
+        h('button', { class: 'btn', type: 'button', disabled: !chosen.length, onclick: () => bulkTag(chosen) }, 'Oznaka'),
+        h('button', { class: 'btn primary', type: 'button', disabled: !chosen.length, onclick: () => bulkCategory(chosen) }, 'Kategorija'),
+      ),
+    );
   }
-  const total = list.reduce((a, t) => a + t.amount, 0);
-  const uncCount = list.filter((t) => txMatchesCat(t, null)).length;
-  mount(root,
-    seg,
-    monthBar(renderTx, true),
-    search,
-    chips,
-    f.cat === null && uncCount ? h('div', { class: 'hint' },
-      h('p', {}, h('strong', {}, 'Hitreje: '), 'razvrščaj po prejemnikih z enim tapom. Trgovce lahko pošlješ tudi Claudu (Nastavitve).'),
-      h('button', { class: 'btn small primary', type: 'button', onclick: () => openQuick('unc') }, 'Hitro razvrsti'),
-    ) : null,
-    f.cat === 'osebe' ? h('div', { class: 'hint' },
-      h('p', {}, h('strong', {}, 'Plačila osebam: '), 'pojdi skozi osebe in jim določi, za kaj je bilo (npr. najemnina, večerja, vrnjen dolg).'),
-      h('button', { class: 'btn small primary', type: 'button', onclick: () => openQuick('osebe') }, 'Razvrsti'),
-    ) : null,
-    h('p', { class: 'muted small' }, `${txWord(list.length)} · skupaj ${signed(total)}`),
-    list.length ? h('div', { class: 'txlist' }, rows) : h('p', { class: 'card muted' }, 'Ni zadetkov.'),
-  );
+
+  function update() {
+    list = txList();
+    const byAmount = S.txSort === 'znesek';
+    const multiAcc = accountsList().length > 1;
+    const main = mainAccount();
+    const dayTotal = new Map();
+    if (!byAmount) for (const t of list) if (!isMove(t)) dayTotal.set(t.date, (dayTotal.get(t.date) || 0) + t.amount);
+    const rows = [];
+    let curDay = null;
+    for (const t of list.slice(0, S.txLimit)) {
+      if (!byAmount && t.date !== curDay) {
+        curDay = t.date;
+        rows.push(h('h4', { class: 'dayhead' }, h('span', {}, dayLabel(t.date), f.all ? ` ${t.date.slice(0, 4)}` : ''), dayTotal.has(t.date) ? h('span', { class: 'daysum' }, signed(dayTotal.get(t.date))) : null));
+      }
+      const split = t.splits?.length;
+      const unc = !split && !S.catMap[t.cat];
+      const on = S.sel?.has(t.id);
+      const row = h('button', { class: `txrow${on ? ' on' : ''}`, type: 'button', 'aria-pressed': S.sel ? String(!!on) : null },
+        S.sel ? h('span', { class: 'selmark', 'aria-hidden': 'true' }) : null,
+        h('span', { class: 'txmain' },
+          h('span', { class: 'txname' }, nameOf(t)),
+          h('span', { class: 'txsub' },
+            byAmount ? h('span', { class: 'txdate' }, `${shortDate(t.date)} ${t.date.slice(0, 4)}`) : null,
+            h('span', { class: `tag${unc ? ' warn' : ''}` }, split ? `Razdeljeno na ${split} ${plural(split, 'del', 'dela', 'dele', 'delov')}` : catName(t.cat)),
+            t.spread > 1 ? h('span', { class: 'tag' }, `÷${t.spread} mes.`) : null,
+            multiAcc && t.account !== main ? h('span', { class: 'tag acc' }, accountName(t.account)) : null,
+            (t.tags || []).map((tg) => h('span', { class: 'tag tagchip' }, `#${tg}`)),
+            multiAcc || byAmount ? null : h('span', { class: 'txkind' }, KIND_LABEL[t.kind] || '')),
+        ),
+        h('span', { class: `txamt${t.amount > 0 ? ' pos' : ''}${isMove(t) ? ' move' : ''}` }, signed(t.amount)),
+      );
+      row.addEventListener('click', () => {
+        if (!S.sel) return openTx(t);
+        if (S.sel.has(t.id)) S.sel.delete(t.id);
+        else S.sel.add(t.id);
+        row.classList.toggle('on', S.sel.has(t.id));
+        row.setAttribute('aria-pressed', String(S.sel.has(t.id)));
+        paintBar();
+      });
+      rows.push(row);
+    }
+    const onlyMoves = list.length > 0 && list.every(isMove);
+    const moves = list.some(isMove) && !onlyMoves;
+    const total = list.reduce((a, t) => a + (moves && isMove(t) ? 0 : t.amount), 0);
+    const uncCount = list.filter((t) => txMatchesCat(t, null)).length;
+    more?.disconnect();
+    more = null;
+    const left = list.length - S.txLimit;
+    const moreBtn = left > 0 ? h('button', { class: 'btn block', type: 'button', onclick: () => { S.txLimit += TX_PAGE; update(); } }, `Pokaži več (še ${left})`) : null;
+    mount(body,
+      f.cat === null && uncCount && !S.sel ? h('div', { class: 'hint' },
+        h('p', {}, h('strong', {}, 'Hitreje: '), 'razvrščaj po prejemnikih z enim tapom. Trgovce lahko pošlješ tudi Claudu (Nastavitve).'),
+        h('button', { class: 'btn small primary', type: 'button', onclick: () => openQuick('unc') }, 'Hitro razvrsti'),
+      ) : null,
+      f.cat === 'osebe' && !S.sel ? h('div', { class: 'hint' },
+        h('p', {}, h('strong', {}, 'Plačila osebam: '), 'pojdi skozi osebe in jim določi, za kaj je bilo (npr. najemnina, večerja, vrnjen dolg).'),
+        h('button', { class: 'btn small primary', type: 'button', onclick: () => openQuick('osebe') }, 'Razvrsti'),
+      ) : null,
+      h('div', { class: 'txsum' },
+        h('p', { class: 'muted small', role: 'status' }, `${txWord(list.length)} · skupaj ${signed(total)}${moves ? ' brez prenosov' : ''}`),
+        list.length && !S.sel ? h('button', { class: 'linkbtn small', type: 'button', onclick: () => { S.sel = new Set(); update(); } }, 'Izberi') : null),
+      list.length ? h('div', { class: `txlist${S.sel ? ' selecting' : ''}` }, rows) : h('p', { class: 'card muted' }, f.q.trim() && !f.all ? ['Ta mesec ni zadetkov. ', h('button', { class: 'linkbtn', type: 'button', onclick: set({ all: true }) }, 'Išči po vseh mesecih')] : 'Ni zadetkov.'),
+      moreBtn,
+    );
+    if (moreBtn && 'IntersectionObserver' in window) {
+      more = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) moreBtn.click(); }, { rootMargin: '600px' });
+      more.observe(moreBtn);
+    }
+    paintBar();
+  }
+  mount(root, seg, monthBar(() => { S.txLimit = TX_PAGE; if (S.sel) S.sel = new Set(); renderTx(); }, true), search, chips, body, selbar);
+  update();
+}
+
+// ---------- več transakcij naenkrat ----------
+function catGrid(onPick, { current = null, suggested = null, skip = [] } = {}) {
+  const label = { odhodek: 'Stroški', prihodek: 'Prihodki', investicija: 'Na stran', prenos: 'Ne šteje' };
+  return [
+    suggested ? h('button', { type: 'button', class: 'btn primary block', onclick: () => onPick(suggested) }, `Predlog: ${catName(suggested)}`) : null,
+    TYPES.map((type) => {
+      const cs = S.cats.filter((c) => c.type === type && !skip.includes(c.id));
+      return cs.length ? h('div', { class: 'qgroup' }, h('span', { class: 'qlabel' }, label[type]),
+        h('div', { class: 'qgrid' }, cs.map((c) => h('button', { type: 'button', class: `qcat${c.id === current ? ' on' : ''}`, onclick: () => onPick(c.id) }, c.name)))) : null;
+    }),
+  ];
+}
+
+// Iste transakcije v trenutnem seznamu (po razveljavitvi ali neuspelem shranjevanju so v S.tx novi objekti).
+const current = (txs) => {
+  const ids = new Set(txs.map((t) => t.id));
+  return S.tx.filter((t) => ids.has(t.id));
+};
+
+function bulkCategory(chosen) {
+  const dlg = $('#txdlg');
+  const txs = chosen.filter((t) => !t.splits?.length);
+  const skipped = chosen.length - txs.length;
+  if (!txs.length) return toast('Izbrane so samo razdeljene transakcije – te uredi posamično.');
+  const pick = async (cat) => {
+    const snap = snapshot();
+    const now = current(txs);
+    for (const t of now) t.manualCat = cat;
+    const changed = recategorize();
+    if (!(await persist([{ store: 'tx', put: [...new Set([...now, ...changed])] }], snap))) return;
+    S.sel = null;
+    dlg.close();
+    render();
+    toast(`${catName(cat)}: ${txWord(txs.length)}`, undoTo(snap));
+  };
+  mount(dlg, h('form', { method: 'dialog', class: 'sheet-body' },
+    h('div', { class: 'sheet-head' }, h('div', {}, h('h2', { id: 'txdlg-title' }, `Kategorija za ${txWord(txs.length)}`),
+      h('p', { class: 'muted small' }, `Velja samo za izbrane, novega pravila ne ustvari.${skipped ? ` Razdeljene (${skipped}) ostanejo, kot so.` : ''}`))),
+    catGrid(pick),
+    h('div', { class: 'sheet-actions' }, h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Prekliči')),
+  ));
+  dlg.scrollTop = 0;
+  if (!dlg.open) dlg.showModal();
+}
+
+const parseTags = (str) => [...new Set(str.split(',').map((x) => x.trim().replace(/^#/, '')).filter(Boolean))].slice(0, 10);
+
+function bulkTag(chosen) {
+  const dlg = $('#txdlg');
+  const input = h('input', { class: 'input', placeholder: 'npr. dopust', list: 'taglist', 'aria-label': 'Oznaka', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' });
+  const save = async () => {
+    const tags = parseTags(input.value);
+    if (!tags.length) return toast('Vpiši oznako.');
+    const snap = snapshot();
+    const now = current(chosen);
+    for (const t of now) t.tags = [...new Set([...(t.tags || []), ...tags])].slice(0, 10);
+    if (!(await persist([{ store: 'tx', put: now }], snap))) return;
+    S.sel = null;
+    dlg.close();
+    render();
+    toast(`${tags.map((x) => `#${x}`).join(' ')}: ${txWord(chosen.length)}`, undoTo(snap));
+  };
+  mount(dlg, h('form', { method: 'dialog', class: 'sheet-body' },
+    h('div', { class: 'sheet-head' }, h('div', {}, h('h2', { id: 'txdlg-title' }, `Oznaka za ${txWord(chosen.length)}`), h('p', { class: 'muted small' }, 'Doda se k obstoječim oznakam. Več oznak loči z vejico.'))),
+    input, h('datalist', { id: 'taglist' }, tagsAll().map((tg) => h('option', { value: tg }))),
+    h('div', { class: 'sheet-actions' }, h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Prekliči'), h('button', { class: 'btn primary', type: 'button', onclick: save }, 'Dodaj oznako')),
+  ));
+  if (!dlg.open) dlg.showModal();
+  input.focus();
 }
 
 function renderMerchants(root, seg) {
@@ -843,7 +1170,7 @@ function renderMerchants(root, seg) {
     seg,
     monthBar(renderTx, true),
     h('div', { class: 'chips' }, h('button', { class: `chip${f.all ? ' on' : ''}`, type: 'button', onclick: () => { f.all = !f.all; renderTx(); } }, 'Vsi meseci')),
-    h('p', { class: 'muted small' }, `${list.length} prejemnikov · poraba ${money(total)}. Tapni prejemnika za transakcije ali preimenovanje.`),
+    h('p', { class: 'muted small' }, `${list.length} ${plural(list.length, 'prejemnik', 'prejemnika', 'prejemniki', 'prejemnikov')} · poraba ${money(total)}. Tapni prejemnika za transakcije ali preimenovanje.`),
     h('div', { class: 'txlist' }, list.map((m) => h('button', { class: 'txrow', type: 'button', onclick: () => openMerchant(m) },
       h('span', { class: 'txmain' },
         h('span', { class: 'txname' }, m.name),
@@ -874,10 +1201,12 @@ function openMerchant(m) {
           if (v) next[k] = v;
           else delete next[k];
         }
-        await saveMeta('aliases', next);
+        const snap = snapshot();
+        S.meta.aliases = next;
+        if (!(await persist([{ store: 'meta', put: [{ k: 'aliases', v: next }] }], snap))) return;
         dlg.close();
-        toast(v ? 'Ime shranjeno' : 'Ime odstranjeno');
         render();
+        toast(v ? 'Ime shranjeno' : 'Ime odstranjeno', undoTo(snap));
       } }, 'Shrani ime'),
     ),
   ));
@@ -890,27 +1219,27 @@ function openQuick(mode) {
   const filter = mode === 'osebe'
     ? (t) => t.cat === 'osebe' && !t.manualCat && !(t.splits && t.splits.length)
     : (t) => !(t.splits && t.splits.length) && !S.catMap[t.cat];
-  const groups = quickGroups(S.tx, filter, aliases());
-  if (!groups.length) {
+  const st = { one: null, skip: new Set(), skipTx: new Set(), done: 0, undo: null };
+  // Skupine vsakič znova iz trenutnih podatkov: kar je razvrščeno ali preskočeno, izpade; po razveljavitvi se vrne.
+  const groupsNow = () => quickGroups(S.tx, filter, aliases()).filter((g) => !st.skip.has(g.gkey));
+  const total = groupsNow().length;
+  if (!total) {
     toast('Ni česa razvrstiti.');
     return;
   }
-  const st = { gi: 0, one: false, ti: 0, done: 0 };
-
-  const catButtons = (onPick, current) => {
-    const types = [['odhodek', 'Stroški'], ['prihodek', 'Prihodki'], ['prenos', 'Ne šteje']];
-    return types.map(([type, label]) => {
-      const cs = S.cats.filter((c) => c.type === type && !(mode === 'osebe' && c.id === 'osebe'));
-      return cs.length ? h('div', { class: 'qgroup' }, h('span', { class: 'qlabel' }, label),
-        h('div', { class: 'qgrid' }, cs.map((c) => h('button', { type: 'button', class: `qcat${c.id === current ? ' on' : ''}`, onclick: () => onPick(c.id) }, c.name)))) : null;
-    });
+  const suggest = suggester(S.tx, S.catMap);
+  const finish = () => {
+    dlg.close();
+    render();
+    if (st.done) toast(`Razvrščeno: ${txWord(st.done)}`);
   };
 
   async function save(txs, cat, remember, key) {
+    const snap = snapshot();
     const ruleOps = { store: 'rules', put: [], del: [] };
     if (remember && key) {
       const existing = S.rules.find((r) => r.op === 'je' && r.value === key);
-      const rule = existing ? { ...existing, cat, src: 'uporabnik' } : { id: `u:${Date.now()}`, op: 'je', value: key, cat, src: 'uporabnik', created: new Date().toISOString() };
+      const rule = existing ? { ...existing, cat, src: 'uporabnik' } : { id: `u:${uid()}`, op: 'je', value: key, cat, src: 'uporabnik', created: new Date().toISOString() };
       S.rules = S.rules.filter((r) => r.id !== rule.id).concat(rule);
       ruleOps.put.push(rule);
       for (const t of txs) t.manualCat = null;
@@ -918,60 +1247,72 @@ function openQuick(mode) {
       for (const t of txs) t.manualCat = cat;
     }
     const changed = recategorize();
-    await db.commit([ruleOps, { store: 'tx', put: [...new Set([...txs, ...changed])] }]);
+    if (!(await persist([ruleOps, { store: 'tx', put: [...new Set([...txs, ...changed])] }], snap))) return step();
     st.done += txs.length;
+    st.undo = { snap, n: txs.length, text: `${txs.length > 1 ? `${txs.length}× ` : ''}${nameOf(txs[0])} → ${catName(cat)}` };
+    step();
   }
-
-  function next() {
-    st.gi++;
-    st.one = false;
-    st.ti = 0;
+  async function undo() {
+    const u = st.undo;
+    st.undo = null;
+    try {
+      await whileBusy(() => db.commit(fullOps(u.snap)));
+      useSnapshot(u.snap);
+      st.done -= u.n;
+    } catch (err) {
+      toast(`Razveljavitev ni uspela: ${err?.message || err}`);
+    }
     step();
   }
 
   function step() {
-    if (st.gi >= groups.length) {
-      dlg.close();
-      toast(st.done ? `Razvrščeno: ${txWord(st.done)}` : 'Končano');
-      render();
-      return;
+    const groups = groupsNow();
+    let g = st.one ? groups.find((x) => x.gkey === st.one) : groups[0];
+    const live = g ? g.txs.filter((t) => !st.skipTx.has(t.id)) : [];
+    if (st.one && !live.length) {
+      if (g) st.skip.add(st.one);
+      st.one = null;
+      return step();
     }
-    const g = groups[st.gi];
-    const live = g.txs.filter(filter);
-    if (!live.length) return next();
-    const progress = h('p', { class: 'muted small qprog' }, `${st.gi + 1} / ${groups.length} · ${mode === 'osebe' ? 'plačila osebam' : 'nerazvrščeno'}`);
-    const sumTxt = [g.out ? `odliv ${money(g.out)}` : '', g.inn ? `priliv ${money(g.inn)}` : ''].filter(Boolean).join(' · ');
+    if (!g) return finish();
+    const left = groups.length;
+    const head = [
+      h('p', { class: 'muted small qprog' }, `Še ${left} ${plural(left, 'prejemnik', 'prejemnika', 'prejemniki', 'prejemnikov')} · ${mode === 'osebe' ? 'plačila osebam' : 'nerazvrščeno'}`),
+      h('span', { class: 'bar' }, h('span', { class: 'fill', style: { width: `${Math.max(2, ((total - left) / total) * 100)}%` } })),
+      st.undo ? h('div', { class: 'qundo' }, h('span', {}, st.undo.text), h('button', { class: 'linkbtn small', type: 'button', onclick: undo }, 'Razveljavi')) : null,
+    ];
+    const skip = mode === 'osebe' ? ['osebe'] : [];
     if (!st.one) {
+      const sumTxt = [g.out ? `odliv ${money(g.out)}` : '', g.inn ? `priliv ${money(g.inn)}` : ''].filter(Boolean).join(' · ');
       const remember = h('input', { type: 'checkbox', checked: !g.person && g.key ? true : null, disabled: g.key ? null : true });
       mount(dlg, h('div', { class: 'sheet-body' },
-        progress,
+        head,
         h('div', { class: 'sheet-head' }, h('div', {}, h('h2', { id: 'txdlg-title' }, g.name), h('p', { class: 'muted small' }, `${txWord(live.length)} · ${sumTxt}`))),
-        h('ul', { class: 'qtx' }, live.slice(0, 6).map((t) => h('li', {},
+        h('ul', { class: 'qtx' }, live.slice(0, 4).map((t) => h('li', {},
           h('span', {}, `${shortDate(t.date)} ${t.date.slice(0, 4)}`, t.opis && t.opis !== t.display ? h('span', { class: 'muted block small' }, t.opis) : null),
-          h('span', { class: `txamt${t.amount > 0 ? ' pos' : ''}` }, signed(t.amount))))),
-        live.length > 6 ? h('p', { class: 'muted small' }, `… in še ${live.length - 6}`) : null,
+          h('span', { class: `txamt${t.amount > 0 ? ' pos' : ''}` }, signed(t.amount)))),
+        live.length > 4 ? h('li', { class: 'muted' }, `… in še ${live.length - 4}`) : null),
         h('label', { class: 'check small' }, remember, h('span', {}, g.person ? 'Zapomni si za to osebo tudi v prihodnje' : 'Zapomni si za tega prejemnika tudi v prihodnje')),
-        catButtons(async (cat) => { await save(live, cat, remember.checked, g.key); next(); }),
-        h('div', { class: 'sheet-actions' },
-          h('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); render(); } }, 'Končaj'),
-          live.length > 1 ? h('button', { class: 'btn', type: 'button', onclick: () => { st.one = true; st.ti = 0; step(); } }, 'Ena po ena') : null,
-          h('button', { class: 'btn', type: 'button', onclick: next }, 'Preskoči'),
+        catGrid((cat) => save(live, cat, remember.checked, g.key), { suggested: g.person ? null : suggest(live[0]), skip }),
+        h('div', { class: 'sheet-actions sticky' },
+          h('button', { class: 'btn', type: 'button', onclick: finish }, 'Končaj'),
+          live.length > 1 ? h('button', { class: 'btn', type: 'button', onclick: () => { st.one = g.gkey; step(); } }, 'Ena po ena') : null,
+          h('button', { class: 'btn', type: 'button', onclick: () => { st.skip.add(g.gkey); step(); } }, 'Preskoči'),
         ),
       ));
     } else {
-      if (st.ti >= live.length) return next();
-      const t = live[st.ti];
+      const t = live[0];
       mount(dlg, h('div', { class: 'sheet-body' },
-        progress,
+        head,
         h('div', { class: 'sheet-head' },
-          h('div', {}, h('h2', { id: 'txdlg-title' }, g.name), h('p', { class: 'muted small' }, `${st.ti + 1}. od ${live.length} · ${fmtDate(t.date)}`, t.opis && t.opis !== t.display ? ` · ${t.opis}` : '', t.ref ? ` · ${t.ref}` : '')),
+          h('div', {}, h('h2', { id: 'txdlg-title' }, g.name), h('p', { class: 'muted small' }, `še ${live.length} · ${fmtDate(t.date)}`, t.opis && t.opis !== t.display ? ` · ${t.opis}` : '', t.ref ? ` · ${t.ref}` : '')),
           h('span', { class: `bigamt${t.amount > 0 ? ' pos' : ''}` }, signed(t.amount)),
         ),
-        catButtons(async (cat) => { await save([t], cat, false, null); step(); }),
-        h('div', { class: 'sheet-actions' },
-          h('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); render(); } }, 'Končaj'),
-          h('button', { class: 'btn', type: 'button', onclick: () => { st.one = false; step(); } }, 'Nazaj'),
-          h('button', { class: 'btn', type: 'button', onclick: () => { st.ti++; step(); } }, 'Preskoči'),
+        catGrid((cat) => save([t], cat, false, null), { suggested: g.person ? null : suggest(t), skip }),
+        h('div', { class: 'sheet-actions sticky' },
+          h('button', { class: 'btn', type: 'button', onclick: finish }, 'Končaj'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { st.one = null; step(); } }, 'Vse skupaj'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { st.skipTx.add(t.id); step(); } }, 'Preskoči'),
         ),
       ));
     }
@@ -987,11 +1328,15 @@ function openTx(t) {
   const existingRule = key ? S.rules.find((r) => r.op === 'je' && r.value === key) : null;
   const catOptions = (sel) => [
     h('option', { value: '' }, '— Nerazvrščeno —'),
-    ['odhodek', 'prihodek', 'prenos'].map((type) => h('optgroup', { label: TYPE_LABEL[type] },
+    TYPES.map((type) => h('optgroup', { label: TYPE_LABEL[type] },
       S.cats.filter((c) => c.type === type).map((c) => h('option', { value: c.id, selected: c.id === sel ? true : null }, c.name)))),
   ];
   const select = h('select', { class: 'select', 'aria-label': 'Kategorija' }, catOptions(t.cat));
-  const applyAll = h('input', { type: 'checkbox', checked: key ? true : null, disabled: key ? null : true });
+  // Za osebe in lastne prenose pravilo ni privzeto: isti osebi plačuješ različne stvari.
+  const person = isPerson(t) || t.own;
+  const applyAll = h('input', { type: 'checkbox', checked: key && !person ? true : null, disabled: key ? null : true });
+  const idea = !S.catMap[t.cat] && !t.splits?.length ? suggester(S.tx, S.catMap)(t) : null;
+  const ideaBtn = idea ? h('button', { class: 'btn small', type: 'button', onclick: () => { select.value = idea; ideaBtn.remove(); } }, `Predlog: ${catName(idea)}`) : null;
   const spread = h('select', { class: 'select', 'aria-label': 'Razdeli na mesece' },
     SPREAD_OPTIONS.map((n) => h('option', { value: String(n), selected: (t.spread || 1) === n ? true : null }, n === 1 ? 'Ne, ves znesek v tem mesecu' : `${n} ${plural(n, 'mesec', 'meseca', 'mesece', 'mesecev')} · ${money(Math.round(Math.abs(t.amount) / n))}/mes.`)));
   const tagInput = h('input', { class: 'input', value: (t.tags || []).join(', '), placeholder: 'brez oznak', list: 'taglist', 'aria-label': 'Oznake', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' });
@@ -1030,7 +1375,7 @@ function openTx(t) {
     remain,
     h('div', { class: 'sheet-actions left' },
       h('button', { class: 'btn small', type: 'button', onclick: () => { addSplitRow(); updRemain(); } }, '+ Vrstica'),
-      t.splits?.length ? h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await saveTx(t, { splits: [] }); dlg.close(); } }, 'Odstrani delitev') : null,
+      t.splits?.length ? h('button', { class: 'btn small danger', type: 'button', onclick: async () => { if (await saveTx(t, { splits: [] })) dlg.close(); } }, 'Odstrani delitev') : null,
     ),
   );
 
@@ -1057,12 +1402,11 @@ function openTx(t) {
         splits = filled.length > 1 ? filled.map((r) => ({ cat: r.cat, amount: sign * r.c })) : [];
       }
     }
-    const tags = [...new Set(tagInput.value.split(',').map((x) => x.trim().replace(/^#/, '')).filter(Boolean))].slice(0, 10);
+    const tags = parseTags(tagInput.value);
     const newCat = select.value || null;
     const catChanged = newCat !== (t.cat || null);
     // Kategorijo (in pravilo) spremenimo samo, če jo je uporabnik dejansko spremenil.
-    await saveTx(t, { catId: catChanged ? newCat : undefined, forAll: applyAll.checked && !!key, splits, spread: Number(spread.value), tags });
-    dlg.close();
+    if (await saveTx(t, { catId: catChanged ? newCat : undefined, forAll: applyAll.checked && !!key, splits, spread: Number(spread.value), tags })) dlg.close();
   }
 
   mount(dlg, h('form', { method: 'dialog', class: 'sheet-body' },
@@ -1071,6 +1415,7 @@ function openTx(t) {
       h('span', { class: `bigamt${t.amount > 0 ? ' pos' : ''}` }, signed(t.amount)),
     ),
     h('label', { class: 'field' }, h('span', {}, 'Kategorija'), select),
+    ideaBtn,
     h('label', { class: 'check' }, applyAll, h('span', {}, key ? `Uporabi za vse transakcije »${key}« (zdaj in v prihodnje)` : 'Ta transakcija nima prejemnika za pravilo.')),
     h('p', { class: 'muted small' }, srcText, existingRule ? ` Obstaja pravilo za »${key}« → ${catName(existingRule.cat)}.` : ''),
     splitBox,
@@ -1078,7 +1423,7 @@ function openTx(t) {
     h('label', { class: 'field' }, h('span', {}, 'Oznake'), h('span', { class: 'fieldhelp' }, 'Ločene z vejico, npr. dopust, kombi.'), tagInput, tagList),
     h('div', { class: 'sheet-actions' },
       h('button', { class: 'btn', value: 'cancel', type: 'submit' }, 'Zapri'),
-      t.manualCat ? h('button', { class: 'btn', type: 'button', onclick: async () => { await saveTx(t, { reset: true }); dlg.close(); } }, 'Samodejno') : null,
+      t.manualCat ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (await saveTx(t, { reset: true })) dlg.close(); } }, 'Samodejno') : null,
       h('button', { class: 'btn primary', type: 'button', onclick: onSave }, 'Shrani'),
     ),
     h('details', { class: 'more' },
@@ -1103,11 +1448,15 @@ function openTx(t) {
       ),
     ),
   ));
-  dlg.showModal();
+  dlg.scrollTop = 0;
+  if (!dlg.open) dlg.showModal();
 }
 
-// Shrani spremembe transakcije. catId/forAll: kategorija (in pravilo); splits: [] odstrani delitev; spread; tags; reset: nazaj na samodejno.
-async function saveTx(t, { catId, forAll = false, splits, spread, tags, reset = false }) {
+// Shrani spremembe transakcije. Vrne false, če shranjevanje ni uspelo. catId/forAll: kategorija (in pravilo); splits: [] odstrani delitev; spread; tags; reset: nazaj na samodejno.
+async function saveTx(tx, { catId, forAll = false, splits, spread, tags, reset = false }) {
+  const t = S.tx.find((x) => x.id === tx.id); // po razveljavitvi so v S.tx novi objekti
+  if (!t) return false;
+  const snap = snapshot();
   const key = nameKey(t.display);
   const ruleOps = { store: 'rules', put: [], del: [] };
   if (reset) {
@@ -1116,7 +1465,7 @@ async function saveTx(t, { catId, forAll = false, splits, spread, tags, reset = 
     if (forAll && key) {
       const existing = S.rules.find((r) => r.op === 'je' && r.value === key);
       if (catId) {
-        const rule = existing ? { ...existing, cat: catId, src: 'uporabnik' } : { id: `u:${Date.now()}`, op: 'je', value: key, cat: catId, src: 'uporabnik', created: new Date().toISOString() };
+        const rule = existing ? { ...existing, cat: catId, src: 'uporabnik' } : { id: `u:${uid()}`, op: 'je', value: key, cat: catId, src: 'uporabnik', created: new Date().toISOString() };
         S.rules = S.rules.filter((r) => r.id !== rule.id).concat(rule);
         ruleOps.put.push(rule);
       } else if (existing) {
@@ -1142,9 +1491,10 @@ async function saveTx(t, { catId, forAll = false, splits, spread, tags, reset = 
   }
   const changed = recategorize();
   const put = [...new Map([t, ...changed].map((x) => [x.id, x])).values()];
-  await db.commit([ruleOps, { store: 'tx', put }]);
-  toast(ruleOps.put.length ? `Pravilo shranjeno · posodobljenih ${Math.max(changed.length, 1)} transakcij` : 'Shranjeno');
+  if (!(await persist([ruleOps, { store: 'tx', put }], snap))) return false;
   render();
+  toast(ruleOps.put.length ? `Pravilo shranjeno, velja za ${txWord(Math.max(changed.length, 1))}` : 'Shranjeno', undoTo(snap));
+  return true;
 }
 
 // ---------- NAČRT ----------
@@ -1162,17 +1512,26 @@ function renderNacrt() {
   let limitsCard;
   if (S.editLimits) {
     const inputs = expCats.map((c) => [c, h('input', { class: 'input amount', inputmode: 'decimal', value: euroInput(c.limit), placeholder: 'brez', 'aria-label': `Limit za ${c.name}` })]);
+    const usual = usualByCat(months().slice(-6).map(monthStats));
+    const canSuggest = () => inputs.filter(([c, inp]) => !inp.value.trim() && (usual.get(c.id) || 0) >= 1000);
     limitsCard = h('div', { class: 'card' },
       h('h3', {}, 'Mesečni limiti'),
-      h('p', { class: 'muted small' }, 'Vpiši mesečni znesek za kategorije, ki jih želiš spremljati. Prazno = brez limita.'),
-      h('div', { class: 'limitedit' }, inputs.map(([c, inp]) => h('label', { class: 'limitfield' }, h('span', {}, c.name), h('span', { class: 'withunit' }, inp, h('span', { class: 'unit' }, '€'))))),
+      h('p', { class: 'muted small' }, 'Vpiši mesečni znesek za kategorije, ki jih želiš spremljati. Prazno = brez limita. »Običajno« je mediana zadnjih 6 mesecev.'),
+      canSuggest().length ? h('button', { class: 'btn small', type: 'button', onclick: () => {
+        const list = canSuggest();
+        for (const [c, inp] of list) inp.value = euroInput(roundLimit(usual.get(c.id)));
+        toast(list.length ? 'Izpolnjeno – popravi po želji in shrani' : 'Vsi limiti so že vpisani');
+      } }, 'Izpolni prazne z običajno porabo') : null,
+      h('div', { class: 'limitedit' }, inputs.map(([c, inp]) => h('label', { class: 'limitfield' }, h('span', {}, c.name, usual.get(c.id) ? h('span', { class: 'muted small block' }, `običajno ${money(usual.get(c.id))}`) : null), h('span', { class: 'withunit' }, inp, h('span', { class: 'unit' }, '€'))))),
       h('div', { class: 'sheet-actions' },
         h('button', { class: 'btn', type: 'button', onclick: () => { S.editLimits = false; renderNacrt(); } }, 'Prekliči'),
         h('button', { class: 'btn primary', type: 'button', onclick: async () => {
           const changed = [];
+          const bad = inputs.find(([, inp]) => Number.isNaN(parseEuro(inp.value)));
+          if (bad) return toast(`Neveljaven znesek pri »${bad[0].name}«.`); // preverimo vse, preden kaj spremenimo
+          const snap = snapshot();
           for (const [c, inp] of inputs) {
             const v = parseEuro(inp.value);
-            if (Number.isNaN(v)) return toast(`Neveljaven znesek pri »${c.name}«.`);
             const lim = v && v > 0 ? v : 0;
             if ((c.limit || 0) !== lim) {
               if (lim) c.limit = lim;
@@ -1180,10 +1539,10 @@ function renderNacrt() {
               changed.push(c);
             }
           }
-          if (changed.length) await db.putMany('cats', changed);
+          if (changed.length && !(await persist([{ store: 'cats', put: changed }], snap))) return;
           S.editLimits = false;
-          toast('Limiti shranjeni');
-          renderNacrt();
+          render();
+          toast('Limiti shranjeni', changed.length ? undoTo(snap) : null);
         } }, 'Shrani'),
       ),
     );
@@ -1204,9 +1563,12 @@ function renderNacrt() {
   const setHidden = async (key, hide) => {
     const set = new Set(S.meta.recHidden || []);
     if (hide) set.add(key);
-    else set.delete(key);
+    else {
+      set.delete(key);
+      for (const t of S.tx) if (recAll.find((r) => r.key === key)?.txIds.includes(t.id)) set.delete(nameKey(t.display));
+    }
     await saveMeta('recHidden', [...set]);
-    renderNacrt();
+    render();
   };
   const recCard = h('div', { class: 'card' },
     h('h3', {}, 'Ponavljajoči stroški'),
@@ -1254,10 +1616,11 @@ function renderNacrt() {
       h('p', {}, h('strong', {}, 'Predlog: '), `${yearlySuggest.map((r) => r.name).join(', ')} – plačuješ ${yearlySuggest.length > 1 ? 'jih' : 'ga'} redko. Razdelim na mesece?`),
       h('button', { class: 'btn small', type: 'button', onclick: async () => {
         const put = [];
+        const snap = snapshot();
         for (const r of yearlySuggest) for (const t of S.tx) if (r.txIds.includes(t.id) && !(t.spread > 1)) { t.spread = Math.min(24, r.gap); put.push(t); }
-        await db.putMany('tx', put);
-        toast(`Razdeljenih ${txWord(put.length)}`);
-        renderNacrt();
+        if (!(await persist([{ store: 'tx', put }], snap))) return;
+        render();
+        toast(`Na mesece razdeljeno: ${txWord(put.length)}`, undoTo(snap));
       } }, 'Razdeli'),
     ) : null,
   );
@@ -1267,7 +1630,7 @@ function renderNacrt() {
   for (const t of S.tx) for (const tg of t.tags || []) {
     tagTotals[tg] ||= { spend: 0, count: 0 };
     tagTotals[tg].count++;
-    if (t.amount < 0) tagTotals[tg].spend -= t.amount;
+    if (!isMove(t)) tagTotals[tg].spend -= t.amount; // vračila zmanjšajo strošek oznake
   }
   const tagEntries = Object.entries(tagTotals).sort((a, b) => b[1].spend - a[1].spend);
   const tagCard = h('div', { class: 'card' },
@@ -1278,7 +1641,15 @@ function renderNacrt() {
     ))) : h('p', { class: 'muted small' }, 'Oznake dodaš v transakciji (npr. »dopust«, »kombi«). Tukaj vidiš, koliko te je stal vsak projekt ali potovanje – čez vse mesece in kategorije.'),
   );
 
-  mount(root, monthBar(renderNacrt), limitsCard, recCard, spreadCard, tagCard);
+  const upCard = upcomingCard(upcoming(recAll, localIso()), {
+    catName,
+    onOpen: (x) => {
+      const r = recAll.find((y) => y.key === x.key);
+      const t = r && S.tx.find((y) => y.id === r.txIds.at(-1));
+      if (t) openTxFilter({ gkey: groupKey(t, aliases()), name: nameOf(t), all: true });
+    },
+  });
+  mount(root, monthBar(renderNacrt), limitsCard, upCard, recCard, spreadCard, tagCard);
 }
 
 // ---------- UVOZ ----------
@@ -1538,11 +1909,12 @@ async function confirmImport() {
   const list = an.importable;
   if (!list.length || (an.needsAcc && !p.orphanAcc)) return;
   p.saving = true;
-  const ms = Date.now();
-  const now = new Date(ms).toISOString();
+  const snap = snapshot();
+  const tag = uid();
+  const now = new Date().toISOString();
   const fresh = [];
   const batches = list.map((a, i) => {
-    const id = `b:${ms}:${i}`;
+    const id = `b:${tag}:${i}`;
     for (const t of a.fresh) {
       t.batch = id;
       t.imported = now;
@@ -1554,7 +1926,6 @@ async function confirmImport() {
     if (m.periodGuessed) b.periodGuessed = true;
     return b;
   });
-  const prevAccounts = S.meta.accounts;
   const metaPut = [{ k: 'lastImport', v: now }];
   const nm = (p.accName || '').trim();
   if (nm && p.orphanAcc && list.some((a) => a.needsAcc) && !accountsList().includes(p.orphanAcc)) {
@@ -1564,18 +1935,8 @@ async function confirmImport() {
   S.tx.push(...fresh);
   S.batches.push(...batches);
   const changed = recategorize();
-  try {
-    await whileBusy(() => db.commit([{ store: 'tx', put: [...new Set([...fresh, ...changed])] }, { store: 'batches', put: batches }, { store: 'meta', put: metaPut }]));
-  } catch (err) {
-    const ids = new Set(fresh.map((t) => t.id));
-    const bids = new Set(batches.map((x) => x.id));
-    S.tx = S.tx.filter((t) => !ids.has(t.id));
-    S.batches = S.batches.filter((x) => !bids.has(x.id));
-    S.meta.accounts = prevAccounts;
-    recategorize();
+  if (!(await persist([{ store: 'tx', put: [...new Set([...fresh, ...changed])] }, { store: 'batches', put: batches }, { store: 'meta', put: metaPut }], snap))) {
     p.saving = false;
-    toast(`Shranjevanje ni uspelo: ${err?.message || err}`);
-    renderUvoz();
     return;
   }
   S.meta.lastImport = now;
@@ -1588,8 +1949,11 @@ async function confirmImport() {
     S.month = fresh.map((t) => t.month).filter(Boolean).sort().at(-1) || months().at(-1);
   }
   S.pending = null;
-  toast(list.length > 1 ? `Uvoženo: ${izpiskov(list.length)}, ${txWord(fresh.length)}` : `Uvoženo: ${txWord(fresh.length)}`);
+  S.stack = [];
+  S.scroll = {};
+  S.pMode = 'mesec';
   go('pregled');
+  toast(list.length > 1 ? `Uvoženo: ${izpiskov(list.length)}, ${txWord(fresh.length)}` : `Uvoženo: ${txWord(fresh.length)}`, undoTo(snap));
 }
 
 // Kateri meseci po računih nimajo izpiska.
@@ -1624,35 +1988,38 @@ function batchList() {
     groups.get(k).push({ b, per: batchPeriod(b) });
   }
   const used = [...groups].filter(([, l]) => l.length);
+  const SHORT = 3; // na račun; ostali so pod »Pokaži vse«
+  const long = used.some(([, l]) => l.length > SHORT + 1);
   const heads = used.length > 1 || used[0][0] === '';
   return h('div', { class: 'card' },
     h('h3', {}, 'Uvoženi izpiski'),
     used.map(([acc, list]) => [
       heads ? h('h4', { class: 'grouphead' }, acc ? `${accountName(acc)} · ${maskIban(acc)}` : 'Brez računa') : null,
-      h('ul', { class: 'batches' }, list.sort((x, y) => (y.per?.from || '').localeCompare(x.per?.from || '')).map(({ b, per }) => h('li', {},
+      h('ul', { class: 'batches' }, list.sort((x, y) => (y.per?.from || '').localeCompare(x.per?.from || '')).slice(0, long && !S.allBatches ? SHORT : undefined).map(({ b, per }) => h('li', {},
         h('div', {},
-          h('strong', {}, `${b.stmtNo ? `Št. ${b.stmtNo} · ` : ''}${per ? `${fmtDate(per.from)} – ${fmtDate(per.to)}` : 'Izpisek'}`),
-          h('span', { class: 'muted small block' }, `${txWord(b.count)} · uvoženo ${fmtDate(b.created.slice(0, 10))}${per?.guessed ? ' · obdobje ocenjeno' : ''}`),
+          h('strong', {}, per ? cap(periodLabel(per.from, per.to)) : 'Izpisek'),
+          h('span', { class: 'muted small block' }, `${b.stmtNo ? `Št. ${b.stmtNo} · ` : ''}${txWord(b.count)} · uvoženo ${fmtDate(isoLocalDay(b.created))}${per?.guessed ? ' · obdobje ocenjeno' : ''}`),
         ),
         h('button', { class: 'btn small', type: 'button', onclick: () => undoBatch(b) }, 'Razveljavi'),
       ))),
     ]),
+    long ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { S.allBatches = !S.allBatches; render(); } }, S.allBatches ? 'Pokaži manj' : `Pokaži vse (${S.batches.length})`) : null,
     used.some(([acc]) => acc === '') ? h('p', { class: 'muted small' }, 'Izpiske brez računa dodeliš v Nastavitve → Računi.') : null,
   );
 }
 
 async function undoBatch(b) {
   const ids = S.tx.filter((t) => t.batch === b.id).map((t) => t.id);
-  if (!confirm(`Razveljavim uvoz izpiska${b.stmtNo ? ` št. ${b.stmtNo}` : ''}? Odstranim ${ids.length} transakcij (z ročnimi kategorijami, delitvami in oznakami vred). Pravila ostanejo.`)) return;
-  await db.commit([{ store: 'tx', del: ids }, { store: 'batches', del: [b.id] }]);
+  if (!confirm(`Razveljavim uvoz izpiska${b.stmtNo ? ` št. ${b.stmtNo}` : ''}? Odstranim ${txWord(ids.length)} (z ročnimi kategorijami, delitvami in oznakami vred). Pravila ostanejo.`)) return;
+  const snap = snapshot();
   const gone = new Set(ids);
   S.tx = S.tx.filter((t) => !gone.has(t.id));
   S.batches = S.batches.filter((x) => x.id !== b.id);
   const changed = recategorize();
-  if (changed.length) await db.putMany('tx', changed);
+  if (!(await persist([{ store: 'tx', del: ids, put: changed }, { store: 'batches', del: [b.id] }], snap))) return;
   if (!months().includes(S.month)) S.month = months().at(-1) || null;
-  toast('Uvoz razveljavljen');
   render();
+  toast('Uvoz odstranjen', { ...undoTo(snap), label: 'Vrni' });
 }
 
 // ---------- NASTAVITVE ----------
@@ -1668,8 +2035,26 @@ function renderNastavitve() {
   const ex = claudeExport(S.tx, S.cats, { includeCategorized: S.claudeAll });
   const allBox = h('input', { type: 'checkbox', checked: S.claudeAll ? true : null, onchange: (e) => { S.claudeAll = e.target.checked; renderNastavitve(); } });
   const srcLabel = { uporabnik: '', claude: ' · Claude' };
+  const ruleText0 = (r) => (r.op === 'iban' ? `Nakazila na račun ••••${r.value.slice(-4)}` : `${r.op === 'je' ? 'Prejemnik je' : 'Vsebuje'} »${r.value}«`);
 
   mount(root,
+    h('div', { class: 'card' },
+      h('h2', {}, 'Varnostna kopija'),
+      h('p', { class: 'muted' }, 'Podatki so samo na tem telefonu. Kopijo shrani v Datoteke ali iCloud Drive – če aplikacijo izbrišeš z začetnega zaslona, se izbrišejo tudi podatki.'),
+      h('p', { class: 'small' }, 'Preden aplikacijo izbrišeš ali znova dodaš na začetni zaslon, izvozi kopijo – nova namestitev je prazna, nato »Obnovi iz kopije«.'),
+      h('p', { class: 'small' }, S.meta.lastBackup ? `Zadnja kopija: ${fmtDate(isoLocalDay(S.meta.lastBackup))}` : 'Kopije še nisi naredil.'),
+      storageInfo(),
+      h('div', { class: 'stack' },
+        h('button', { class: 'btn primary', type: 'button', onclick: exportBackup }, 'Izvozi varnostno kopijo (JSON)'),
+        h('button', { class: 'btn', type: 'button', onclick: exportCsv }, 'Izvozi transakcije (CSV)'),
+        h('button', { class: 'btn', type: 'button', onclick: () => $('#jsonpick').click() }, 'Obnovi iz kopije'),
+      ),
+    ),
+    accountsCard(),
+    S.batches.length ? h('div', { class: 'card', id: 'set-check' },
+      h('h2', {}, 'Preverjanje podatkov'),
+      integrityList(integrity(S.tx, S.batches), { accountName, onFix: () => drill('uvoz') }),
+    ) : null,
     h('div', { class: 'card' },
       h('h2', {}, 'Razvrščanje s Claudom'),
       h('p', { class: 'muted small' }, 'Aplikacija pripravi seznam prejemnikov (trgovine, podjetja): ime, kratek opis plačila, število plačil in skupni znesek. Brez IBAN-ov, referenc in imen oseb. Pošlješ ga Claudu, on vrne pravila, ti jih uvoziš. Aplikacija sama ostane brez povezave.'),
@@ -1686,23 +2071,10 @@ function renderNastavitve() {
         h('button', { class: 'btn', type: 'button', onclick: () => openRuleImport() }, 'Uvozi odgovor'),
       ),
     ),
-    accountsCard(),
-    h('div', { class: 'card' },
-      h('h2', {}, 'Varnostna kopija'),
-      h('p', { class: 'muted' }, 'Podatki so samo na tem telefonu. Kopijo shrani v Datoteke ali iCloud Drive – če aplikacijo izbrišeš z začetnega zaslona, se izbrišejo tudi podatki.'),
-      h('p', { class: 'small' }, 'Preden aplikacijo izbrišeš ali znova dodaš na začetni zaslon, izvozi kopijo – nova namestitev je prazna, nato »Obnovi iz kopije«.'),
-      h('p', { class: 'small' }, S.meta.lastBackup ? `Zadnja kopija: ${fmtDate(S.meta.lastBackup.slice(0, 10))}` : 'Kopije še nisi naredil.'),
-      storageInfo(),
-      h('div', { class: 'stack' },
-        h('button', { class: 'btn primary', type: 'button', onclick: exportBackup }, 'Izvozi varnostno kopijo (JSON)'),
-        h('button', { class: 'btn', type: 'button', onclick: exportCsv }, 'Izvozi transakcije (CSV)'),
-        h('button', { class: 'btn', type: 'button', onclick: () => $('#jsonpick').click() }, 'Obnovi iz kopije'),
-      ),
-    ),
     h('div', { class: 'card' },
       h('h2', {}, 'Kategorije'),
       h('ul', { class: 'setlist' }, S.cats.map((c) => h('li', {},
-        h('div', {}, h('strong', {}, c.name), h('span', { class: 'muted small block' }, `${TYPE_LABEL[c.type]} · ${used[c.id] || 0} transakcij${c.limit ? ` · limit ${money(c.limit)}` : ''}`)),
+        h('div', {}, h('strong', {}, c.name), h('span', { class: 'muted small block' }, `${TYPE_LABEL[c.type] || 'Odhodek'} · ${txWord(used[c.id] || 0)}${c.limit ? ` · limit ${money(c.limit)}` : ''}`)),
         h('div', { class: 'rowbtns' },
           h('button', { class: 'btn small', type: 'button', onclick: () => renameCat(c) }, 'Preimenuj'),
           PROTECTED_CATS.has(c.id) ? null : h('button', { class: 'btn small danger', type: 'button', onclick: () => deleteCat(c) }, 'Izbriši'),
@@ -1714,14 +2086,14 @@ function renderNastavitve() {
       h('h2', {}, 'Pravila'),
       h('p', { class: 'muted small' }, `Vgrajenih pravil: ${DEFAULT_RULES.length} (trgovci, gorivo, provizije …). Tvoja pravila imajo prednost, ročna izbira pa vedno zmaga.`),
       userRules.length ? h('ul', { class: 'setlist' }, userRules.map((r) => h('li', {},
-        h('div', {}, h('strong', {}, `${r.op === 'je' ? 'Prejemnik je' : 'Vsebuje'} »${r.value}«`), h('span', { class: 'muted small block' }, `→ ${catName(r.cat)}${srcLabel[r.src] || ''}`)),
+        h('div', {}, h('strong', {}, ruleText0(r)), h('span', { class: 'muted small block' }, `→ ${catName(r.cat)}${srcLabel[r.src] || ''}`)),
         h('button', { class: 'btn small danger', type: 'button', onclick: () => deleteRule(r) }, 'Izbriši'),
       ))) : h('p', { class: 'muted small' }, 'Še nimaš svojih pravil. Nastanejo, ko transakciji izbereš kategorijo za vse od istega prejemnika ali ko uvoziš Claudov odgovor.'),
       h('div', { class: 'addrow' }, h('span', { class: 'small' }, 'Če vsebuje'), ruleText, ruleCat, h('button', { class: 'btn', type: 'button', onclick: () => addRule(ruleText.value, ruleCat.value) }, 'Dodaj')),
     ),
     h('div', { class: 'card' },
       h('h2', {}, 'Podatki'),
-      h('p', { class: 'small' }, `${S.tx.length} transakcij iz ${S.batches.length} izpiskov.`),
+      h('p', { class: 'small' }, `${txWord(S.tx.length)}, ${izpiskov(S.batches.length)}.`),
       h('p', { class: 'small' }, h('a', { href: 'analiza.html' }, 'Orodje za analizo postavitve izpiska')),
       h('button', { class: 'btn danger', type: 'button', onclick: wipeAll }, 'Izbriši vse podatke'),
     ),
@@ -1753,7 +2125,7 @@ function storageInfo() {
 function accountsCard() {
   const accs = accountsList();
   const orphans = S.batches.filter((b) => !b.account);
-  const ot = ownTargets(S.tx);
+  const ot = ownTargets(S.tx, S.catMap);
   const miss = new Map(missingMonths(S.batches, S.tx, new Date()).map((x) => [x.account, x]));
   const rename = async (iban) => {
     const name = prompt('Ime računa (npr. Glavni račun, Kartica):', accountName(iban));
@@ -1761,7 +2133,7 @@ function accountsCard() {
     await saveMeta('accounts', { ...(S.meta.accounts || {}), [iban]: name.trim() });
     render();
   };
-  return h('div', { class: 'card' },
+  return h('div', { class: 'card', id: 'set-accounts' },
     h('h2', {}, 'Računi'),
     accs.length ? h('ul', { class: 'setlist' }, accs.map((iban) => {
       const bs = S.batches.filter((b) => b.account === iban).map(batchPeriod).filter(Boolean).sort((a, b) => a.from.localeCompare(b.from));
@@ -1773,13 +2145,32 @@ function accountsCard() {
     })) : h('p', { class: 'muted small' }, 'Še ni uvoženega računa z IBAN-om.'),
     orphans.length ? orphanSection(orphans) : null,
     ot.accounts.length || ot.flik.count ? h('div', { class: 'hint col' },
-      h('p', {}, h('strong', {}, 'Denar, ki ga pošiljaš sebi'), ' – kaj si z njim kupil, je na izpisku tistega računa. V Bank@Net poišči račun s spodnjo končnico, prenesi njegove izpiske in jih uvozi tukaj. Prenosi se potem ne štejejo dvakrat.'),
+      h('p', {}, h('strong', {}, 'Denar, ki ga pošiljaš sebi'), '. Če s tega računa kupuješ, prenesi njegove izpiske iz Bank@Net in jih uvozi – prenosi se ne bodo šteli dvakrat. Če gre za varčevanje ali investicije, tapni »Varčevanje« in znesek se pokaže posebej kot denar na stran.'),
       h('ul', { class: 'setlist compact' },
-        ot.accounts.map((a) => h('li', {}, h('span', {}, `Račun ••••${a.iban.slice(-4)}`, a.label ? h('span', { class: 'muted small block' }, a.label) : null), h('span', { class: 'small' }, `${money(a.total)} · ${a.count}×`))),
+        ot.accounts.map((a) => h('li', {}, h('span', {}, `Račun ••••${a.iban.slice(-4)}`, a.label ? h('span', { class: 'muted small block' }, a.label) : null), h('span', { class: 'small' }, `${money(a.total)} · ${a.count}×`, h('button', { class: 'linkbtn small block', type: 'button', onclick: () => markSavings(a) }, 'Varčevanje')))),
         ot.flik.count ? h('li', {}, h('span', {}, 'Takojšnja plačila sebi (Flik)', h('span', { class: 'muted small block' }, 'verjetno na račun pri drugi banki, npr. Revolut')), h('span', { class: 'small' }, `${money(ot.flik.total)} · ${ot.flik.count}×`)) : null,
       ),
     ) : h('p', { class: 'muted small' }, accs.length > 1 ? 'Prenosi med temi računi se samodejno izločijo iz porabe.' : 'Uvoziš lahko tudi izpiske drugih računov ali kartic v isti obliki – prenosi med njimi se ne bodo šteli dvakrat.'),
   );
+}
+
+// Vsa nakazila na ta svoj račun (tudi prihodnja) gredo v »Varčevanje in investicije«.
+async function markSavings(a) {
+  const snap = snapshot();
+  let cat = S.cats.find((c) => c.id === 'varcevanje') || S.cats.find((c) => c.type === 'investicija');
+  const catPut = [];
+  if (!cat) {
+    cat = { ...DEFAULT_CATEGORIES.find((c) => c.id === 'varcevanje'), order: S.cats.length };
+    catPut.push(cat);
+    setCats([...S.cats, cat]);
+  }
+  const rule = { id: `u:${uid()}`, op: 'iban', value: a.iban, cat: cat.id, src: 'uporabnik', created: new Date().toISOString() };
+  S.rules = S.rules.filter((r) => !(r.op === 'iban' && r.value === a.iban)).concat(rule);
+  const gone = snap.rules.filter((r) => r.op === 'iban' && r.value === a.iban).map((r) => r.id);
+  const changed = recategorize();
+  if (!(await persist([{ store: 'cats', put: catPut }, { store: 'rules', put: [rule], del: gone }, { store: 'tx', put: changed }], snap))) return;
+  render();
+  toast(`${cat.name}: ${txWord(changed.length)}`, undoTo(snap));
 }
 
 // Stari izpiski brez računa (npr. kartica, uvožena pred 2.5): uporabnik jih dodeli računu.
@@ -1804,7 +2195,7 @@ function orphanSection(orphans) {
       });
       return h('li', {}, h('label', { class: 'check' }, cb, h('span', {},
         h('strong', {}, per ? `${fmtDate(per.from)} – ${fmtDate(per.to)}` : 'Izpisek'),
-        h('span', { class: 'muted small block' }, `${txWord(S.tx.filter((t) => t.batch === b.id).length)}${b.stmtNo ? ` · št. ${b.stmtNo}` : ''} · uvoženo ${fmtDate(b.created.slice(0, 10))}`),
+        h('span', { class: 'muted small block' }, `${txWord(S.tx.filter((t) => t.batch === b.id).length)}${b.stmtNo ? ` · št. ${b.stmtNo}` : ''} · uvoženo ${fmtDate(isoLocalDay(b.created))}`),
       )));
     })),
     accountPicker(st, { label: 'Kateremu računu pripadajo?', onSelect: () => renderNastavitve(), onInput: upd }),
@@ -1823,8 +2214,7 @@ async function assignBatches() {
   const name = nm || accountName(acc);
   const isNewAcc = !accountsList().includes(acc);
   if (!confirm(`Dodelim ${izpiskeAcc(bs.length)} (${txWord(txs.length)}) računu ${name}? Prenosi med računi se preračunajo.${needsBackup() ? ' Pred tem priporočam varnostno kopijo.' : ''}`)) return;
-  const snapTx = S.tx.map((t) => ({ ...t }));
-  const snapB = S.batches.map((b) => ({ ...b }));
+  const snap = snapshot();
   const prevAccounts = S.meta.accounts;
   for (const b of bs) {
     b.account = acc;
@@ -1839,20 +2229,10 @@ async function assignBatches() {
   if (S.meta.accounts !== prevAccounts) ops.push({ store: 'meta', put: [{ k: 'accounts', v: S.meta.accounts }] });
   const changed = recategorize();
   ops.push({ store: 'tx', put: [...new Set([...txs, ...changed])] });
-  try {
-    await whileBusy(() => db.commit(ops));
-  } catch (err) {
-    S.tx = snapTx;
-    S.batches = snapB;
-    S.meta.accounts = prevAccounts;
-    MAIN = undefined;
-    toast(`Shranjevanje ni uspelo: ${err?.message || err}`);
-    render();
-    return;
-  }
+  if (!(await persist(ops, snap))) return;
   S.assign = null;
-  toast(`Dodeljeno: ${izpiskov(bs.length)}, ${txWord(txs.length)}`);
   render();
+  toast(`Dodeljeno: ${izpiskov(bs.length)}, ${txWord(txs.length)}`, undoTo(snap));
 }
 
 async function copyForClaude(ex) {
@@ -1897,7 +2277,7 @@ function previewClaudeRules(text) {
   }
   const affected = rules.reduce((a, r) => a + (keysInData.get(r.key) || 0), 0);
   mount(dlg, h('form', { method: 'dialog', class: 'sheet-body' },
-    h('h2', { id: 'txdlg-title' }, `${rules.length} pravil`),
+    h('h2', { id: 'txdlg-title' }, `${rules.length} ${plural(rules.length, 'pravilo', 'pravili', 'pravila', 'pravil')}`),
     h('p', { class: 'muted small' }, `Velja za ${txWord(affected)}. Ročno izbrane kategorije ostanejo.${skipped.length ? ` Preskočenih ${skipped.length} (neznana kategorija ali ključ).` : ''}`),
     h('ul', { class: 'setlist compact' }, rules.slice(0, 200).map((r) => h('li', {}, h('span', {}, r.key), h('span', { class: 'muted small' }, `→ ${catName(r.cat)}${keysInData.get(r.key) ? '' : ' (ni v podatkih)'}`)))),
     h('div', { class: 'sheet-actions' },
@@ -1905,18 +2285,19 @@ function previewClaudeRules(text) {
       h('button', { class: 'btn primary', type: 'button', disabled: rules.length ? null : true, onclick: async () => {
         const now = new Date().toISOString();
         const put = [];
+        const snap = snapshot();
         rules.forEach((r, i) => {
           const existing = S.rules.find((x) => x.op === 'je' && x.value === r.key);
           if (existing && existing.src === 'uporabnik') return; // tvoja pravila imajo prednost
-          const rule = existing ? { ...existing, cat: r.cat, src: 'claude' } : { id: `c:${Date.now()}:${i}`, op: 'je', value: r.key, cat: r.cat, src: 'claude', created: now };
+          const rule = existing ? { ...existing, cat: r.cat, src: 'claude' } : { id: `c:${uid()}:${i}`, op: 'je', value: r.key, cat: r.cat, src: 'claude', created: now };
           S.rules = S.rules.filter((x) => x.id !== rule.id).concat(rule);
           put.push(rule);
         });
         const changed = recategorize();
-        await db.commit([{ store: 'rules', put }, { store: 'tx', put: changed }]);
+        if (!(await persist([{ store: 'rules', put }, { store: 'tx', put: changed }], snap))) return;
         dlg.close();
-        toast(`Dodanih ${put.length} pravil · razvrščenih ${txWord(changed.length)}`);
         render();
+        toast(`Dodano: ${put.length} ${plural(put.length, 'pravilo', 'pravili', 'pravila', 'pravil')} · na novo razvrščeno: ${txWord(changed.length)}`, undoTo(snap));
       } }, 'Dodaj pravila'),
     ),
   ));
@@ -1925,16 +2306,18 @@ function previewClaudeRules(text) {
 
 async function renameCat(c) {
   const name = prompt('Novo ime kategorije:', c.name);
-  if (!name || !name.trim()) return;
+  if (!name || !name.trim() || name.trim() === c.name) return;
+  const snap = snapshot();
   c.name = name.trim();
-  await db.putMany('cats', [c]);
-  setCats(S.cats);
-  renderNastavitve();
+  if (!(await persist([{ store: 'cats', put: [c] }], snap))) return;
+  render();
+  toast('Preimenovano', undoTo(snap));
 }
 
 async function deleteCat(c) {
   const n = S.tx.filter((t) => parts(t).some((p) => p.cat === c.id)).length;
-  if (!confirm(`Izbrišem kategorijo »${c.name}«? ${n} transakcij bo ostalo brez kategorije ali dobilo drugo po pravilih. Izbrisana bodo tudi pravila zanjo.`)) return;
+  if (!confirm(`Izbrišem kategorijo »${c.name}«? Nanjo je vezanih: ${txWord(n)}. Ostale bodo brez kategorije ali dobile drugo po pravilih. Izbrisana bodo tudi pravila zanjo.`)) return;
+  const snap = snapshot();
   const rulesGone = S.rules.filter((r) => r.cat === c.id).map((r) => r.id);
   S.rules = S.rules.filter((r) => r.cat !== c.id);
   const touched = [];
@@ -1946,48 +2329,56 @@ async function deleteCat(c) {
   }
   setCats(S.cats.filter((x) => x.id !== c.id));
   const changed = recategorize();
-  await db.commit([{ store: 'cats', del: [c.id] }, { store: 'rules', del: rulesGone }, { store: 'tx', put: [...new Set([...touched, ...changed])] }]);
-  renderNastavitve();
+  if (!(await persist([{ store: 'cats', del: [c.id] }, { store: 'rules', del: rulesGone }, { store: 'tx', put: [...new Set([...touched, ...changed])] }], snap))) return;
+  render();
+  toast(`Kategorija »${c.name}« izbrisana`, undoTo(snap));
 }
 
 async function addCat(name, type) {
-  if (!name.trim()) return;
-  const c = { id: `c:${Date.now()}`, name: name.trim(), type, order: S.cats.length };
-  await db.putMany('cats', [c]);
+  const nm = name.trim();
+  if (!nm) return toast('Vpiši ime kategorije.');
+  if (S.cats.some((c) => c.name.toLowerCase() === nm.toLowerCase())) return toast(`Kategorija »${nm}« že obstaja.`);
+  const snap = snapshot();
+  const c = { id: `c:${uid()}`, name: nm, type, order: Math.max(0, ...S.cats.map((x) => x.order ?? 0)) + 1 };
   setCats([...S.cats, c]);
-  renderNastavitve();
+  if (!(await persist([{ store: 'cats', put: [c] }], snap))) return;
+  render();
+  toast(`Kategorija »${nm}« dodana`, undoTo(snap));
 }
 
 async function addRule(text, cat) {
   const v = text.trim();
-  if (!v) return;
-  const r = { id: `u:${Date.now()}`, op: 'vsebuje', value: v.toUpperCase(), cat, src: 'uporabnik', created: new Date().toISOString() };
+  if (!normText(v)) return toast('Vpiši besedo, ki naj jo transakcija vsebuje.');
+  const snap = snapshot();
+  const r = { id: `u:${uid()}`, op: 'vsebuje', value: v.toUpperCase(), cat, src: 'uporabnik', created: new Date().toISOString() };
   S.rules.push(r);
   const changed = recategorize();
-  await db.commit([{ store: 'rules', put: [r] }, { store: 'tx', put: changed }]);
-  toast(`Pravilo dodano · posodobljenih ${changed.length} transakcij`);
-  renderNastavitve();
+  if (!(await persist([{ store: 'rules', put: [r] }, { store: 'tx', put: changed }], snap))) return;
+  render();
+  toast(`Pravilo dodano, na novo razvrščeno: ${txWord(changed.length)}`, undoTo(snap));
 }
 
 async function deleteRule(r) {
+  const snap = snapshot();
   S.rules = S.rules.filter((x) => x.id !== r.id);
   const changed = recategorize();
-  await db.commit([{ store: 'rules', del: [r.id] }, { store: 'tx', put: changed }]);
-  renderNastavitve();
+  if (!(await persist([{ store: 'rules', del: [r.id] }, { store: 'tx', put: changed }], snap))) return;
+  render();
+  toast('Pravilo izbrisano', undoTo(snap));
 }
 
 async function wipeAll() {
   if (!confirm('Izbrišem VSE podatke (transakcije, kategorije, pravila, limite)? Tega ni mogoče razveljaviti.')) return;
   if (!confirm('Si prepričan? Priporočam, da prej izvoziš varnostno kopijo.')) return;
-  await db.clearAll();
-  const c = DEFAULT_CATEGORIES.map((x, i) => ({ ...x, order: i }));
-  await db.putMany('cats', c);
-  setCats(c);
-  Object.assign(S, { rules: [], tx: [], batches: [], meta: {}, month: null, pending: null, assign: null });
-  await db.setMeta('dataVersion', DATA_VERSION);
-  S.meta.dataVersion = DATA_VERSION;
-  toast('Vsi podatki izbrisani');
+  const cats = DEFAULT_CATEGORIES.map((x, i) => ({ ...x, order: i }));
+  const fresh = { cats, rules: [], tx: [], batches: [], meta: { dataVersion: DATA_VERSION, catsVersion: CATS_VERSION } };
+  if (!(await persist(fullOps(fresh), snapshot()))) return;
+  setCats(cats);
+  Object.assign(S, fresh, { month: null, pending: null, assign: null, stack: [], scroll: {}, filter: noFilter(), sel: null });
+  S.an.f = null;
+  setHidden(false);
   go('pregled');
+  toast('Vsi podatki izbrisani');
 }
 
 // ---------- izvoz / uvoz kopije ----------
@@ -2050,27 +2441,48 @@ async function exportBackup() {
     version: 2,
     app: VERSION,
     exported: now,
-    data: { cats: S.cats, rules: S.rules, batches: S.batches, tx: S.tx, settings: { aliases: aliases(), recHidden: S.meta.recHidden || [], accounts: S.meta.accounts || {}, catsVersion: S.meta.catsVersion || 1, dataVersion: S.meta.dataVersion || DATA_VERSION } },
+    data: { cats: S.cats, rules: S.rules, batches: S.batches, tx: S.tx, settings: { aliases: aliases(), recHidden: S.meta.recHidden || [], alertsDone: S.meta.alertsDone || [], accounts: S.meta.accounts || {}, catsVersion: S.meta.catsVersion || 1, dataVersion: S.meta.dataVersion || DATA_VERSION } },
   };
-  const ok = await shareOrDownload(JSON.stringify(data), `poraba-kopija-${now.slice(0, 10)}.json`, 'application/json');
+  const ok = await shareOrDownload(JSON.stringify(data), `poraba-kopija-${localIso()}.json`, 'application/json');
   if (!ok) return;
   await saveMeta('lastBackup', now);
-  toast('Varnostna kopija izvožena');
   render();
+  toast('Varnostna kopija izvožena');
 }
 
 async function exportCsv() {
   const esc = (v) => {
     const str = v === null || v === undefined ? '' : String(v);
-    return /[";\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    return /[";\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
   };
   const num = (c) => (c / 100).toFixed(2).replace('.', ',');
-  const head = ['Datum', 'Datum valute', 'Prejemnik/plačnik', 'Opis na izpisku', 'Opis', 'Znesek', 'Kategorija', 'Delitev', 'Razdeljeno na mesecev', 'Oznake', 'Vrsta', 'IBAN', 'Referenca', 'Koda namena', 'ID transakcije'];
+  // Besedilo, ki bi ga Excel razumel kot formulo (=, @, + ali - pred črko), dobi narekovaj.
+  const txt = (v) => (/^(?:[=@\t]|[+-](?!\d))/.test(v || '') ? `'${v}` : v);
+  const head = ['Datum', 'Datum valute', 'Prejemnik/plačnik', 'Opis na izpisku', 'Opis', 'Znesek', 'Kategorija', 'Delitev', 'Razdeljeno na mesecev', 'Oznake', 'Vrsta', 'IBAN', 'Referenca', 'Koda namena', 'ID transakcije', 'Račun', 'Prenos med računi', 'Stanje po transakciji'];
   const rows = [...S.tx].sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order)
-    .map((t) => [t.date, t.date2, nameOf(t), t.display, t.opis, num(t.amount), t.splits?.length ? 'Razdeljeno' : catName(t.cat),
+    .map((t) => [t.date, t.date2, txt(nameOf(t)), txt(t.display), txt(t.opis), num(t.amount), t.splits?.length ? 'Razdeljeno' : catName(t.cat),
       (t.splits || []).map((p) => `${catName(p.cat)} ${num(p.amount)}`).join(' | '), t.spread || 1, (t.tags || []).join(', '),
-      KIND_LABEL[t.kind] || '', t.cpIban, t.ref, t.purpose, t.txId].map(esc).join(';'));
-  await shareOrDownload(`﻿${[head.join(';'), ...rows].join('\r\n')}`, `poraba-transakcije-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv');
+      KIND_LABEL[t.kind] || '', t.cpIban, txt(t.ref), t.purpose, t.txId, accountName(t.account), t.internal ? 'da' : '', Number.isFinite(t.stanje) ? num(t.stanje) : ''].map(esc).join(';'));
+  await shareOrDownload(`﻿${[head.join(';'), ...rows].join('\r\n')}`, `poraba-transakcije-${localIso()}.csv`, 'text/csv');
+}
+
+// Kopijo preverimo, preden zamenja podatke: poškodovana datoteka ne sme izbrisati dobrih podatkov.
+function backupProblem(d) {
+  for (const k of ['cats', 'rules', 'batches']) {
+    if (d[k] !== undefined && !Array.isArray(d[k])) return `neveljaven seznam ${k}`;
+    if ((d[k] || []).some((x) => !x || typeof x.id !== 'string')) return `zapis brez ID-ja v ${k}`;
+  }
+  const ids = new Map();
+  for (const t of d.tx) {
+    if (!t || typeof t.id !== 'string') return 'transakcija brez ID-ja';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(t.date || '') || !/^\d{4}-\d{2}$/.test(t.month || '')) return 'transakcija brez datuma';
+    if (!Number.isInteger(t.amount)) return 'transakcija brez zneska';
+    // Do 3.0 sta lahko dve vrstici izpiska dobili isti ID; drugi damo svojega, da se ob shranjevanju ne prepišeta.
+    const nth = (ids.get(t.id) || 0) + 1;
+    ids.set(t.id, nth);
+    if (nth > 1) t.id = `${t.id}#${nth}`;
+  }
+  return null;
 }
 
 async function restoreBackup(file) {
@@ -2086,7 +2498,14 @@ async function restoreBackup(file) {
     return;
   }
   const d = data.data;
-  if (!confirm(`Obnovim kopijo z dne ${fmtDate((data.exported || '').slice(0, 10))} (${d.tx.length} transakcij)? Trenutni podatki (${S.tx.length} transakcij) bodo zamenjani.`)) return;
+  const wrong = backupProblem(d);
+  if (wrong) {
+    toast(`Kopija je poškodovana (${wrong}). Nič ni spremenjeno.`);
+    return;
+  }
+  const have = S.tx.length ? ` Trenutni podatki (${txWord(S.tx.length)}) bodo zamenjani.` : '';
+  if (!confirm(`Obnovim kopijo z dne ${fmtDate(isoLocalDay(data.exported)) || '?'} (${txWord(d.tx.length)})?${have}`)) return;
+  const snap = snapshot();
   const cats = d.cats?.length ? d.cats : DEFAULT_CATEGORIES.map((x, i) => ({ ...x, order: i }));
   const settings = d.settings || {};
   const meta = [
@@ -2094,30 +2513,40 @@ async function restoreBackup(file) {
     { k: 'aliases', v: settings.aliases || {} },
     { k: 'recHidden', v: settings.recHidden || [] },
     { k: 'accounts', v: settings.accounts || {} },
+    { k: 'alertsDone', v: settings.alertsDone || [] },
+    { k: 'lastImport', v: null },
     { k: 'catsVersion', v: settings.catsVersion || 1 },
     { k: 'dataVersion', v: settings.dataVersion || 1 },
   ];
-  await whileBusy(async () => {
-    await db.commit([
-      { store: 'cats', clear: true, put: cats },
-      { store: 'rules', clear: true, put: d.rules || [] },
-      { store: 'batches', clear: true, put: d.batches || [] },
-      { store: 'tx', clear: true, put: d.tx },
-      { store: 'meta', put: meta },
-    ]);
-    setCats(cats);
-    S.rules = d.rules || [];
-    S.batches = d.batches || [];
-    S.tx = d.tx;
-    S.pending = null;
-    S.assign = null;
-    for (const m of meta) S.meta[m.k] = m.v;
-    if ((S.meta.catsVersion || 1) < CATS_VERSION) await migrateCats();
-    if ((S.meta.dataVersion || 0) < DATA_VERSION) await migrateData();
-  });
+  try {
+    await whileBusy(async () => {
+      await db.commit([
+        { store: 'cats', clear: true, put: cats },
+        { store: 'rules', clear: true, put: d.rules || [] },
+        { store: 'batches', clear: true, put: d.batches || [] },
+        { store: 'tx', clear: true, put: d.tx },
+        { store: 'meta', put: meta },
+      ]);
+      setCats(cats);
+      S.rules = d.rules || [];
+      S.batches = d.batches || [];
+      S.tx = d.tx;
+      S.pending = null;
+      S.assign = null;
+      for (const m of meta) S.meta[m.k] = m.v;
+      if ((S.meta.catsVersion || 1) < CATS_VERSION) await migrateCats();
+      if ((S.meta.dataVersion || 0) < DATA_VERSION) await migrateData();
+    });
+  } catch (err) {
+    toast(`Obnova ni uspela: ${err?.message || err}`);
+    return;
+  }
+  stale();
   S.month = months().at(-1) || null;
-  toast('Kopija obnovljena');
+  Object.assign(S, { stack: [], scroll: {}, filter: noFilter(), sel: null });
+  S.an.f = null;
   go('pregled');
+  toast('Kopija obnovljena', snap.tx.length ? undoTo(snap) : null);
 }
 
 init();

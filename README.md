@@ -3,9 +3,62 @@
 Spletna aplikacija za iPhone, ki iz mesečnih PDF izpiskov OTP banke (Bank@Net) pokaže, kam gre denar.
 Izpisek se prebere **samo na telefonu**. Ni strežnika in ni sledenja, po prvem obisku pa deluje tudi brez povezave.
 
+## Novo v 3.0
+
+**Pregled odgovori, ne samo pokaže**
+
+- **Zakaj več ali manj kot običajno:** razlika do povprečja prejšnjih 6 mesecev, razdeljena po kategorijah, z glavnim krivcem. Vrstice se seštejejo v celotno razliko.
+- **Na kaj poglej:** morda dvakrat zaračunano, podražitev naročnine, nov ponavljajoči strošek, nenavadno velik znesek. S kljukico ga skriješ.
+- **Stanje na računih** ob koncu meseca. Opozorilo, če manjka izpisek.
+
+**Analiza**
+
+- **Matrika kategorije × meseci** s seštevki; močnejša barva pomeni, da je bil mesec za to kategorijo dražji kot običajno. Tap na celico filtrira kategorijo in mesec.
+- **Graf stanja na računih** po dnevih, z najnižjo točko.
+- Vrstica za hiter skok na graf. Graf, ki si se ga dotaknil, ob filtriranju ostane na mestu.
+- Obdobji **24 mesecev** in **5 let** (ko je podatkov dovolj).
+
+**Načrt**
+
+- **Prihajajoča plačila** od danes do konca naslednjega meseca.
+- Limite izpolniš z običajno porabo (mediana zadnjih 6 mesecev) in jih popraviš.
+
+**Varčevanje in investicije** so nova vrsta kategorije: ne štejejo v porabo, prikažejo se posebej kot »na stran«. V **Nastavitve → Računi** jih za svoj varčevalni račun vklopiš z enim tapom.
+
+**Hitrejše delo**
+
+- **Razveljavi** po vsaki spremembi: kategorija, pravilo, limit, uvoz, izbris, obnova iz kopije.
+- **Izberi** v Transakcijah: kategorija ali oznaka za več transakcij naenkrat.
+- **Iskanje** brez šumnikov (`crpalka`) in po znesku: `23,50`, `610`, `>100`, `<20`, `50-100`.
+- **Gumb nazaj** te vrne na isto mesto, zavihki si zapomnijo, kje si bil.
+- **Predlog kategorije** pri hitrem razvrščanju, naučen iz tvojih dosedanjih razvrstitev (samo na telefonu).
+- Približno 160 dodatnih vgrajenih ključnih besed. Uporabijo se samo tam, kjer kategorije še ni.
+- **Oko** zgoraj desno skrije vse zneske. **Nastavitve** so zdaj tam, ne več v spodnjem meniju.
+
+**Popravljene napake**
+
+- Dva enaka prenosa na svoje račune in en sam priliv: iz porabe sta izpadla oba, čeprav je bil drugi pravi odliv. Zdaj en priliv pojasni en odliv.
+- Dve vrstici izpiska z istim ID-jem banke: ostala je samo ena. Zdaj ostaneta obe. **Nastavitve → Preverjanje podatkov** vsak uvožen izpisek primerja z začetnim in končnim stanjem banke.
+- Enter v polju transakcije je zaprl okno in zavrgel spremembe.
+- Sporočila o napaki so bila skrita za odprtim oknom.
+- Kazalec je med iskanjem skakal na konec.
+- Dolžine vrstic v grafih kategorij in prejemnikov niso bile primerljive.
+- Če shranjevanje ne uspe, zaslon ne kaže več nečesa, kar ni shranjeno.
+- Poškodovana varnostna kopija ne more več zamenjati dobrih podatkov.
+- Kopija, izvožena po polnoči, ima pravi datum.
+- Posodobitev ne briše več predpomnilnikov drugih aplikacij na istem naslovu github.io.
+
+### Posodobitev na 3.0
+
+1. V 2.6 najprej izvozi varnostno kopijo (**Nastavitve → Izvozi varnostno kopijo**).
+2. Naloži datoteke na GitHub in odpri aplikacijo z internetom. Posodobi se sama in pokaže, kaj se je spremenilo v tvojih podatkih.
+3. Odpri **Nastavitve → Preverjanje podatkov**.
+
+Oblika shranjenih podatkov je združljiva z 2.6, zato se lahko vrneš na prejšnjo različico.
+
 ## Novo v 2.6 – zavihek Analiza
 
-Nov zavihek **Analiza** (drugi v spodnjem meniju) je interaktivna nadzorna plošča:
+Zavihek **Analiza** je interaktivna nadzorna plošča:
 
 - **Navzkrižno filtriranje in drill-down:** tapni stolpec, kategorijo, prejemnika, dan v tednu ali dan v koledarju – filtrirajo se vsi grafi, KPI-ji in seznam transakcij. Aktivni filtri so v vrstici na vrhu (× jih odstrani). Tap na transakcijo odpre podrobnosti.
 - **Poraba po mesecih in napoved:** napoved za naslednje 3 mesece (mediana zadnjih 6 mesecev, razpon 25.–75. percentil), ocena do konca leta in primerjava z lanskim letom. Če je zadnji izpisek delen, oceni še cel mesec.
@@ -93,7 +146,7 @@ Prva objava, nastavitev GitHub Pages in namestitev na začetni zaslon gredo enak
 3. **Razvrščanje:** tapni transakcijo in izberi kategorijo.
    - Kljukica **»Uporabi za vse transakcije …«** ustvari pravilo za tega prejemnika, ki velja zdaj in za prihodnje uvoze.
    - Brez kljukice velja izbira samo za to transakcijo. Ročna izbira ima vedno prednost pred pravili.
-4. **Nastavitve:** kategorije, tvoja pravila, varnostna kopija (JSON), izvoz transakcij (CSV za Excel) in obnova iz kopije.
+4. **Nastavitve** (zgoraj desno): kategorije, tvoja pravila, računi, preverjanje podatkov, varnostna kopija (JSON), izvoz transakcij (CSV za Excel) in obnova iz kopije.
 
 ### Varnostna kopija
 
@@ -103,7 +156,7 @@ Po vsakem uvozu zato v **Nastavitvah** izvozi kopijo in jo shrani v Datoteke ali
 ### Kategorija »Prenosi na kartico«
 
 Kategorija »Prenosi na kartico« (opis »PRENOS NA KARTICO«) privzeto šteje v porabo, ker se nakupi s te kartice na izpisku TRR ne vidijo.
-Če gre za prenos na varčevalni račun, mu izberi kategorijo **Prenosi (ne šteje)**.
+Če gre za prenos na varčevalni račun, mu izberi kategorijo **Varčevanje in investicije** (ali v **Nastavitve → Računi** tapni **Varčevanje**).
 
 ## Če se izpisek ne uvozi
 
@@ -115,13 +168,16 @@ Izvozi zamaskirano postavitev in jo pošlji Claudu, da posodobi razčlenjevalnik
 | Datoteka | Namen |
 |---|---|
 | `index.html`, `app.js`, `style.css` | aplikacija |
+| `dom.js` | skupni gradniki za izris, oblikovanje zneskov in datumov |
 | `parser.js` | razčlenjevalnik izpiska OTP banke (transakcijski račun in kartica) |
 | `uvoz.js` | uvoz več izpiskov, odložišče, IBAN, podvojene transakcije |
 | `categorize.js` | kategorije in pravila |
 | `insights.js` | limiti, ponavljajoči stroški, prejemniki, delitve, trendi, manjkajoči izpiski, izvoz za Claude |
 | `analitika.js`, `analitika-ui.js` | zavihek Analiza: filtri, napoved, waterfall, Pareto, vzorci v času |
+| `uvidi.js`, `uvidi-ui.js` | zakaj odstopa mesec, opozorila, stanje, prihajajoča plačila, predlogi, iskanje, preverjanje podatkov |
 | `db.js` | shranjevanje v IndexedDB na telefonu |
 | `layout.js`, `pdfload.js` | branje PDF-ja |
 | `analiza.html`, `analiza.js` | orodje za analizo postavitve PDF-ja (ni povezano z zavihkom Analiza) |
+| `testi.mjs` | samodejni testi logike z izmišljenimi podatki (`node testi.mjs`), aplikacija jih ne naloži |
 | `sw.js`, `manifest.webmanifest`, ikone | delovanje brez povezave in namestitev |
 | `pdf.min.js`, `pdf.worker.min.js` | Mozilla pdf.js 6.5.438 (legacy), licenca Apache 2.0 |

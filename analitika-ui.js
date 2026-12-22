@@ -1,51 +1,18 @@
 // analitika-ui.js – zavihek Analiza: slicerji, navzkrižno filtriranje, drill-down, denarni tok, kategorije skozi čas,
-// Pareto prejemnikov, vzorci v času, koledar in napoved. Vse izračune dela analitika.js; tu je samo izris.
-import { PERIODS, periodRange } from './insights.js';
+// matrika, Pareto prejemnikov, vzorci v času, koledar, stanje in napoved. Vse izračune dela analitika.js; tu je samo izris.
+import { usefulPeriods, periodRange } from './insights.js';
 import * as A from './analitika.js';
+import { balanceLine } from './uvidi.js';
+import { h, s, mount, m0, mAxis, mInt, plural } from './dom.js';
 
 let C = null; // kontekst trenutnega izrisa (podatki in funkcije iz app.js)
-
-// ---------- DOM ----------
-const mount = (root, ...kids) => root.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
-function h(tag, attrs, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === null || v === undefined || v === false) continue;
-    if (k === 'class') el.className = v;
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'style') Object.assign(el.style, v);
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  for (const kid of kids.flat(Infinity)) {
-    if (kid === null || kid === undefined || kid === false) continue;
-    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  }
-  return el;
-}
-function s(tag, attrs, ...kids) {
-  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === null || v === undefined || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v);
-  }
-  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  return el;
-}
+let touched = null; // kartica, ki se je je uporabnik nazadnje dotaknil
 
 // ---------- oblikovanje ----------
 const NB = '\u00a0';
-const EUR0 = new Intl.NumberFormat('sl-SI', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0, useGrouping: 'always' });
-const EURC = new Intl.NumberFormat('sl-SI', { style: 'currency', currency: 'EUR', notation: 'compact', maximumFractionDigits: 1 });
-const m0 = (c) => EUR0.format(Math.round((c || 0) / 100));
-const mAxis = (c) => (Math.abs(c) >= 100000 ? EURC.format(c / 100) : EUR0.format(c / 100));
 const money = (c) => C.money(c);
 const pct = (x) => `${Math.round(x * 100) < 0 ? '−' : ''}${Math.abs(Math.round(x * 100))}${NB}%`;
 const monthShortY = (ym) => `${C.monthShort(ym)} ${ym.slice(0, 4)}`;
-const plural = (n, one, two, few, many) => {
-  const m = n % 100;
-  return m === 1 ? one : m === 2 ? two : m === 3 || m === 4 ? few : many;
-};
 const nTx = (n) => `${n}${NB}${plural(n, 'transakcija', 'transakciji', 'transakcije', 'transakcij')}`;
 const nPrej = (n) => `${n}${NB}${plural(n, 'prejemnik', 'prejemnika', 'prejemniki', 'prejemnikov')}`;
 const nMes = (n) => `${n}${NB}${plural(n, 'mesec', 'meseca', 'meseci', 'mesecev')}`;
@@ -127,7 +94,8 @@ export function renderAnalitika(root, ctx) {
   const allMonths = A.dataMonths(ctx.tx, st.account);
   if (!allMonths.length) return mount(root, ctx.emptyView());
 
-  const avail = Object.fromEntries(PERIODS.map(([k]) => [k, periodRange(allMonths, k).filter((m) => allMonths.includes(m)).length]));
+  const periods = usefulPeriods(allMonths);
+  const avail = Object.fromEntries(periods.map(([k]) => [k, periodRange(allMonths, k).filter((m) => allMonths.includes(m)).length]));
   if (!avail[st.period]) st.period = 'vse';
   const range = periodRange(allMonths, st.period);
   const has = range.filter((m) => allMonths.includes(m));
@@ -140,7 +108,7 @@ export function renderAnalitika(root, ctx) {
   const act = A.activeDims(f);
 
   const controls = h('div', { class: 'an-controls' },
-    h('div', { class: 'chips', role: 'group', 'aria-label': 'Obdobje' }, PERIODS.map(([k, label]) => h('button', {
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Obdobje' }, periods.map(([k, label]) => h('button', {
       class: `chip${st.period === k ? ' on' : ''}`, type: 'button', 'aria-pressed': st.period === k ? 'true' : 'false', disabled: avail[k] ? null : true,
       onclick: () => { st.period = k; ctx.rerender(); },
     }, label))),
@@ -149,7 +117,7 @@ export function renderAnalitika(root, ctx) {
         h('option', { value: '' }, 'Vsi računi'),
         accounts.map((a) => h('option', { value: a, selected: a === st.account ? true : null }, ctx.accountName(a))))) : null,
   );
-  const rangeLabel = h('p', { class: 'muted small rangelabel' }, `${ctx.monthShortYear(range[0])} – ${ctx.monthShortYear(range.at(-1))} · ${nMes(has.length)} s podatki`);
+  const rangeLabel = h('p', { class: 'muted small rangelabel' }, `${ctx.monthShortYear(range[0])} – ${ctx.monthShortYear(range.at(-1))} · ${nMes(has.length)} s podatki. Tapni stolpec, vrstico ali dan v grafu in filtrirali se bodo vsi.`);
 
   const chipText = {
     cat: () => `Kategorija: ${catLabel(f.cat)}`,
@@ -158,39 +126,50 @@ export function renderAnalitika(root, ctx) {
     month: () => `Mesec: ${ctx.monthName(f.month)}`,
     day: () => `Datum: ${dateLabel(f.day)}`,
   };
-  const filterBar = h('div', { class: `an-filterbar${act.length ? ' on' : ''}`, role: 'region', 'aria-label': 'Aktivni filtri' },
-    act.length
-      ? [act.map((d) => h('button', { class: 'chip on fchip', type: 'button', 'aria-label': `Odstrani filter ${chipText[d]()}`, onclick: () => clearFilter(d) }, chipText[d](), h('span', { class: 'x', 'aria-hidden': 'true' }, '×'))),
-        act.length > 1 ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { st.f = A.emptyFilters(); ctx.rerender(); } }, 'Počisti vse') : null]
-      : h('span', { class: 'muted small' }, 'Tapni stolpec, vrstico ali dan v grafih – vsi grafi se filtrirajo skupaj.'),
+  const filterBar = !act.length ? null : h('div', { class: 'an-filterbar', role: 'region', 'aria-label': 'Aktivni filtri' },
+    [act.map((d) => h('button', { class: 'chip on fchip', type: 'button', 'aria-label': `Odstrani filter ${chipText[d]()}`, onclick: () => clearFilter(d) }, chipText[d](), h('span', { class: 'x', 'aria-hidden': 'true' }, '×'))),
+        act.length > 1 ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { st.f = A.emptyFilters(); ctx.rerender(); } }, 'Počisti vse') : null],
   );
 
   const all = A.totals(rows);
   const cur = A.totals(sel());
-  mount(root,
-    controls,
-    rangeLabel,
-    filterBar,
-    kpis(all, cur, act.length, has.length, f),
-    trendCard(rows, range, has, allMonths, sel),
-    flowCard(sel(['cat']), f),
-    multiplesCard(sel(['cat', 'month']), range, has, f),
-    paretoCard(sel(['gkey']), f),
-    rhythmCard(sel(['wd']), sel(['day', 'month']), has, f),
-    calendarCard(sel(['day', 'month']), range, f),
-    txCard(sel(), cur),
-  );
+  const aside = act.length ? 0 : A.putAside(ctx.tx, { catMap: ctx.catMap, range, account: st.account });
+  const cards = [
+    ['Meseci', trendCard(rows, range, has, allMonths, sel)],
+    ['Tok', flowCard(sel(['cat']), f)],
+    ['Kategorije', multiplesCard(sel(['cat', 'month']), range, has, f)],
+    ['Matrika', matrixCard(sel(['cat', 'month']), range, has, f)],
+    ['Prejemniki', paretoCard(sel(['gkey']), f)],
+    ['Dnevi', rhythmCard(sel(['wd']), sel(['day', 'month']), has, f)],
+    ['Koledar', calendarCard(sel(['day', 'month']), range, f)],
+    ['Stanje', balanceCard(range)],
+    ['Seznam', txCard(sel(), cur)],
+  ].filter(([, el]) => el);
+  const jump = h('nav', { class: 'chips an-jump', 'aria-label': 'Skok na graf' }, cards.map(([label, el]) => h('button', { class: 'chip mini', type: 'button', onclick: () => el.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, label)));
+  cards.forEach(([label, el]) => { el.dataset.card = label; });
+  // Vrstica s filtri in krajši seznami spremenijo višino strani; graf, ki si se ga dotaknil, naj ostane na mestu.
+  root.onpointerdown = (e) => { touched = e.target.closest('[data-card]')?.dataset.card || null; };
+  const before = touched ? root.querySelector(`[data-card="${touched}"]`)?.getBoundingClientRect().top : undefined;
+  // Vodoravni položaj matrike ohranimo ob ponovnem izrisu (npr. po tapu na celico).
+  const oldX = root.querySelector('.mx-wrap')?.scrollLeft;
+  mount(root, controls, rangeLabel, h('div', { class: `an-sticky${act.length ? ' on' : ''}` }, jump, filterBar), kpis(all, cur, act.length, has.length, f, aside), cards.map(([, el]) => el));
+  const mx = root.querySelector('.mx-wrap');
+  if (mx) mx.scrollLeft = oldX ?? mx.scrollWidth;
+  const after = before !== undefined ? root.querySelector(`[data-card="${touched}"]`)?.getBoundingClientRect().top : undefined;
+  if (after !== undefined && Math.abs(after - before) > 1) window.scrollBy(0, after - before);
+  touched = null;
 }
 
 // ---------- KPI ----------
-function kpis(all, cur, nAct, nMonths, f) {
+function kpis(all, cur, nAct, nMonths, f, aside) {
   const avg = nMonths ? Math.round(cur.exp / (f.month ? 1 : nMonths)) : 0;
   if (!nAct) {
     return h('div', { class: 'kpis' },
       h('div', { class: 'kpi hero' }, h('span', { class: 'kpil' }, 'Poraba v obdobju'), h('span', { class: 'kpiv' }, money(cur.exp)),
         h('span', { class: 'kpis-sub muted small' }, `${money(avg)} na mesec · ${nTx(cur.n)}`)),
       h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, 'Prihodki'), h('span', { class: 'kpiv' }, money(cur.inc))),
-      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, cur.rate === null ? 'Ostane' : `Ostane · ${pct(cur.rate)}`), h('span', { class: `kpiv ${cur.net < 0 ? 'neg' : 'pos'}` }, (cur.net > 0 ? '+' : '') + money(cur.net))),
+      h('div', { class: 'kpi' }, h('span', { class: 'kpil' }, cur.rate === null ? 'Ostane' : `Ostane · ${pct(cur.rate)}`), h('span', { class: `kpiv ${cur.net < 0 ? 'neg' : 'pos'}` }, (cur.net > 0 ? '+' : '') + money(cur.net)),
+        aside ? h('span', { class: 'kpis-sub muted small' }, `od tega na stran ${m0(aside)}`) : null),
     );
   }
   const share = all.exp > 0 ? cur.exp / all.exp : 0;
@@ -221,7 +200,10 @@ function colChart({ items, ref = null, ro, aria, H = 190 }) {
     g.append(s('line', { x1: padL, x2: W - padR, y1: y(t), y2: y(t), class: t ? 'grid' : 'axis' }));
     g.append(s('text', { x: padL - 5, y: y(t) + 3.5, class: 'tick', 'text-anchor': 'end' }, mAxis(t)));
   }
-  const every = Math.ceil(n / 13);
+  const long = n > 16; // dolga obdobja: manj oznak, z letnico
+  const every = long ? Math.ceil(n / 6) : Math.ceil(n / 13);
+  const selI = items.findIndex((x) => x.sel);
+  const firstFc = items.findIndex((x) => x.kind === 'fc');
   const marks = s('g', {});
   const labels = s('g', {});
   const hits = s('g', {});
@@ -245,7 +227,9 @@ function colChart({ items, ref = null, ro, aria, H = 190 }) {
       }
     }
     marks.append(grp);
-    if (i % every === 0 || x.sel || x.kind === 'fc') labels.append(s('text', { x: cx, y: H - 7, class: `xlab${x.kind === 'fc' ? ' fclab' : ''}${x.sel ? ' sel' : ''}`, 'text-anchor': 'middle' }, x.label));
+    const anchor = selI >= 0 ? selI : firstFc; // ob poudarjeni oznaki sosednjih ne rišemo
+    const crowded = every > 1 && anchor >= 0 && i !== anchor && Math.abs(i - anchor) < every * 0.8;
+    if ((i % every === 0 && !crowded) || x.sel || (x.kind === 'fc' && (!long || (i === firstFc && !crowded)))) labels.append(s('text', { x: cx, y: H - 7, class: `xlab${x.kind === 'fc' ? ' fclab' : ''}${x.sel ? ' sel' : ''}`, 'text-anchor': 'middle' }, x.label));
     if (x.valText) {
       const top2 = Math.max(x.v || 0, x.hi || 0, x.mid || 0);
       const atEnd = x.kind === 'fc';
@@ -282,13 +266,14 @@ function trendCard(rows, range, has, allMonths, sel) {
   const profile = partial ? A.dayProfile(fRows.filter((r) => r.month !== partial.month)) : null;
   const fc = A.forecast(fSeries, { partial, profileCum: profile?.cum });
 
+  const axis = (m) => (series.length > 13 ? C.monthShortYear(m) : C.monthShort(m));
   const items = series.map((x) => {
     const isPart = fc?.partial && latestView && x.month === fc.partial.month;
     const read = isPart
       ? `${C.monthName(x.month)} do ${partial.day}. dne: ${money(x.exp)} · ocena za cel mesec ${m0(fc.partial.mid)} (${m0(fc.partial.lo)}–${m0(fc.partial.hi)})`
       : `${C.monthName(x.month)}: ${x.has ? `${money(x.exp)} · ${cmpAvg(x.exp, avg)}` : 'ni podatkov'}`;
     return {
-      key: x.month, label: C.monthShort(x.month), v: x.exp, has: x.has, sel: f.month === x.month, dim: !!f.month && f.month !== x.month,
+      key: x.month, label: axis(x.month), v: x.exp, has: x.has, sel: f.month === x.month, dim: !!f.month && f.month !== x.month,
       kind: isPart ? 'part' : 'act', mid: isPart ? fc.partial.mid : null, lo: isPart ? fc.partial.lo : null, hi: isPart ? fc.partial.hi : null,
       read, tap: x.has ? () => setFilter('month', x.month) : null,
       valText: f.month === x.month ? m0(x.exp) : null,
@@ -296,7 +281,7 @@ function trendCard(rows, range, has, allMonths, sel) {
   });
   if (fc && latestView) {
     fc.points.forEach((p, i) => items.push({
-      key: p.month, label: C.monthShort(p.month), kind: 'fc', v: 0, mid: p.mid, lo: p.lo, hi: p.hi,
+      key: p.month, label: axis(p.month), kind: 'fc', v: 0, mid: p.mid, lo: p.lo, hi: p.hi,
       read: `Napoved za ${C.monthName(p.month)}: okoli ${m0(p.mid)} (verjetno ${m0(p.lo)}–${m0(p.hi)})`,
       valText: i === 0 && !f.month ? `~${m0(p.mid)}` : null,
     }));
@@ -445,6 +430,152 @@ function multiplesCard(rows, range, has, f) {
   );
 }
 
+// ---------- matrika kategorija × mesec ----------
+function matrixCard(rows, range, has, f) {
+  const mx = A.matrix(rows, range, has);
+  if (mx.rows.length < 1 || mx.cols.length < 2) return null;
+  const dimCol = (m) => (f.month && f.month !== m ? ' dim' : '');
+  const ro = readout(f.cat && f.month ? `${catLabel(f.cat)}, ${C.monthName(f.month)}: tapni celico znova za odstranitev filtra` : 'Močnejša barva: mesec je bil za to kategorijo dražji kot običajno.');
+  const both = (cat, month) => {
+    const on = C.st.f.cat === cat && C.st.f.month === month;
+    C.st.f = { ...C.st.f, cat: on ? null : cat, month: on ? null : month };
+    C.st.txShow = 15;
+    C.rerender();
+  };
+  const table = h('table', { class: 'mx' },
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col', class: 'mx-cat' }, 'EUR'),
+      mx.cols.map((m) => h('th', { scope: 'col', class: `num${f.month === m ? ' sel' : ''}${dimCol(m)}` }, h('button', { type: 'button', 'aria-label': `Filter: ${C.monthName(m)}`, onclick: () => setFilter('month', m) }, C.monthShortYear(m)))),
+      h('th', { scope: 'col', class: 'num tot' }, 'Skupaj'))),
+    h('tbody', {}, mx.rows.map((r) => h('tr', { class: f.cat && f.cat !== r.cat ? 'dim' : null },
+      h('th', { scope: 'row', class: `mx-cat${f.cat === r.cat ? ' sel' : ''}` }, h('button', { type: 'button', onclick: () => setFilter('cat', r.cat) }, catLabel(r.cat))),
+      r.cells.map((c) => {
+        const read = `${catLabel(r.cat)}, ${C.monthName(c.month)}: ${money(c.v)}, povprečje ${money(r.avg)}`;
+        return h('td', { class: `num l${c.level}${f.cat === r.cat && f.month === c.month ? ' sel' : ''}${dimCol(c.month)}` },
+          c.v ? hoverable(h('button', { type: 'button', 'aria-label': read }, mInt(c.v)), ro, read, () => both(r.cat, c.month)) : '–');
+      }),
+      h('td', { class: 'num tot' }, mInt(r.total))))),
+    h('tfoot', {}, h('tr', {}, h('th', { scope: 'row', class: 'mx-cat' }, 'Skupaj'), mx.totals.map((v, i) => h('td', { class: `num${dimCol(mx.cols[i])}` }, mInt(v))), h('td', { class: 'num tot' }, mInt(mx.total)))),
+  );
+  return card('Matrika: kategorije po mesecih', 'V celih evrih. Tapni celico za filter kategorije in meseca.', ro, h('div', { class: 'mx-wrap', tabindex: '0', role: 'region', 'aria-label': 'Matrika kategorij po mesecih' }, table));
+}
+
+// ---------- stanje na računih ----------
+function balanceCard(range) {
+  const accounts = C.st.account ? [C.st.account] : C.accounts.filter((a) => C.balances.has(a));
+  if (!accounts.length) return null;
+  let used = accounts;
+  let line = balanceLine(C.balances, used, range);
+  let note = '';
+  const known = (l) => l.filter((p) => p.v !== null).length;
+  // Skupno stanje je znano le za dneve, ko imajo izpisek vsi računi; če je teh malo, pokažemo glavni račun.
+  if (accounts.length > 1) {
+    const mainLine = balanceLine(C.balances, [accounts[0]], range);
+    if (known(line) < known(mainLine) * 0.5) {
+      used = [accounts[0]];
+      line = mainLine;
+      note = `Samo ${C.accountName(accounts[0])}: za druge račune manjka preveč izpiskov.`;
+    } else if (known(line) < known(mainLine)) note = 'Črta je prekinjena, kjer izpisek enega od računov manjka.';
+  }
+  const pts = line.map((p, i) => ({ ...p, i })).filter((p) => p.v !== null);
+  if (pts.length < 2) return null;
+  const last = pts.at(-1);
+  const min = pts.reduce((a, p) => (p.v < a.v ? p : a));
+  const max = pts.reduce((a, p) => (p.v > a.v ? p : a));
+  const label = used.length > 1 ? 'Skupaj' : C.accountName(used[0]);
+  const read = (p) => `${dateLabel(p.date)}: ${money(p.v)}`;
+  const ro = readout(`${label}, ${dateLabel(last.date)}: ${money(last.v)}. Najnižje ${m0(min.v)} (${dateLabel(min.date)}).`);
+  const ends = [];
+  for (const m of range) {
+    const inM = pts.filter((p) => p.date.startsWith(m));
+    if (inM.length) ends.push([monthShortY(m), money(inM.at(-1).v), money(Math.min(...inM.map((p) => p.v)))]);
+  }
+  return h('section', { class: 'card an-card', id: 'an-stanje' }, h('h3', {}, 'Stanje na računih'),
+    h('p', { class: 'muted small an-sub' }, `${used.length > 1 ? `${used.map(C.accountName).join(' + ')}. ` : ''}Ob koncu dneva, iz izpiskov. Filtri kategorij tu ne veljajo.`),
+    ro, balanceChart(line, { min, max, last, read, ro }),
+    note ? h('p', { class: 'muted small' }, note) : null,
+    dataTable(['Mesec', 'Konec meseca', 'Najnižje'], ends));
+}
+
+function balanceChart(line, { min, max, last, read, ro }) {
+  const W = 340;
+  const H = 180;
+  const padL = 44;
+  const padR = 8;
+  const top = 16;
+  const bottom = H - 22;
+  const n = line.length;
+  const lo0 = Math.min(0, min.v);
+  const step = niceStep(Math.max(100, max.v - lo0), 4);
+  const lo = Math.floor(lo0 / step) * step;
+  const hi = Math.max(step, Math.ceil(max.v / step) * step);
+  const x = (i) => padL + (i / Math.max(1, n - 1)) * (W - padL - padR);
+  const y = (v) => bottom - ((v - lo) / (hi - lo)) * (bottom - top);
+  const g = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'an-svg curve', role: 'img', tabindex: '0', 'aria-label': `Stanje na računih po dnevih. ${ro.textContent}` });
+  for (let t = lo; t <= hi + 1; t += step) {
+    g.append(s('line', { x1: padL, x2: W - padR, y1: y(t), y2: y(t), class: t === 0 ? 'axis' : 'grid' }));
+    g.append(s('text', { x: padL - 5, y: y(t) + 3.5, class: 'tick', 'text-anchor': 'end' }, mAxis(t)));
+  }
+  // oznake mesecev na prvi dan v mesecu
+  const firsts = line.map((p, i) => ({ p, i })).filter(({ p }) => p.date.endsWith('-01'));
+  const every = Math.ceil(firsts.length / 6);
+  firsts.forEach(({ p, i }, k) => { if (k % every === 0 && x(i) < W - 24) g.append(s('text', { x: x(i), y: H - 7, class: 'xlab', 'text-anchor': 'start' }, firsts.length > 12 ? C.monthShortYear(p.date.slice(0, 7)) : C.monthShort(p.date.slice(0, 7)))); });
+  // stopničasta črta: stanje velja do naslednje spremembe; dnevi brez podatkov jo prekinejo
+  let d = '';
+  let prev = null;
+  line.forEach((p, i) => {
+    if (p.v === null) { prev = null; return; }
+    if (prev === null) d += `M${x(i).toFixed(1)},${y(p.v).toFixed(1)}`;
+    else if (p.v !== prev) d += `H${x(i).toFixed(1)}V${y(p.v).toFixed(1)}`;
+    else if (i === n - 1 || line[i + 1].v === null) d += `H${x(i).toFixed(1)}`;
+    prev = p.v;
+  });
+  g.append(s('path', { d, class: 'line bal' }));
+  g.append(s('circle', { cx: x(min.i), cy: y(min.v), r: 4.5, class: 'mk low' }));
+  g.append(s('circle', { cx: x(last.i), cy: y(last.v), r: 4.5, class: 'mk' }));
+  const below = y(min.v) + 16 < bottom;
+  g.append(s('text', { x: Math.min(Math.max(x(min.i), padL + 24), W - 34), y: below ? y(min.v) + 15 : y(min.v) - 9, class: 'mklab', 'text-anchor': 'middle' }, m0(min.v)));
+  const cross = s('line', { y1: top, y2: bottom, class: 'cross', visibility: 'hidden' });
+  const dot = s('circle', { r: 4.5, class: 'mk cross-dot', visibility: 'hidden' });
+  g.append(cross, dot);
+  const pts = line.map((p, i) => ({ ...p, i })).filter((p) => p.v !== null);
+  let cur = -1;
+  const place = (k) => {
+    cur = Math.max(0, Math.min(pts.length - 1, k));
+    const p = pts[cur];
+    for (const [el, a, v] of [[cross, 'x1', x(p.i)], [cross, 'x2', x(p.i)], [dot, 'cx', x(p.i)], [dot, 'cy', y(p.v)]]) el.setAttribute(a, v);
+    cross.setAttribute('visibility', 'visible');
+    dot.setAttribute('visibility', 'visible');
+    show(ro, read(p));
+  };
+  const hide = () => {
+    cross.setAttribute('visibility', 'hidden');
+    dot.setAttribute('visibility', 'hidden');
+    reset(ro);
+  };
+  const nearest = (e) => {
+    const r = g.getBoundingClientRect();
+    const at = ((((e.clientX - r.left) / r.width) * W - padL) / (W - padL - padR)) * (n - 1);
+    let a = 0;
+    let b = pts.length - 1;
+    while (a < b) {
+      const m = (a + b) >> 1;
+      if (pts[m].i < at) a = m + 1;
+      else b = m;
+    }
+    return a > 0 && Math.abs(pts[a - 1].i - at) < Math.abs(pts[a].i - at) ? a - 1 : a;
+  };
+  g.addEventListener('pointermove', (e) => place(nearest(e)));
+  g.addEventListener('pointerdown', (e) => place(nearest(e)));
+  g.addEventListener('pointerleave', hide);
+  g.addEventListener('blur', hide);
+  g.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    place(cur < 0 ? pts.length - 1 : cur + (e.key === 'ArrowRight' ? 1 : -1));
+  });
+  return g;
+}
+
 // ---------- krivulja (Pareto, ritem meseca) ----------
 function curveChart({ pts, xMax, ro, aria, refs = [], marker = null, diagonal = false, xTicks = [], fmtX, H = 160 }) {
   const W = 340;
@@ -568,7 +699,7 @@ function rhythmCard(rowsWd, rowsProfile, has, f) {
   const peak = wk.list.reduce((a, x) => (x.avg > a.avg ? x : a), wk.list[0]);
   const ro = readout(f.wd !== null
     ? `${A.WD_LONG[f.wd]}: povprečno ${money(Math.round(wk.list[f.wd].avg))} na dan`
-    : wk.mean > 0 ? `Največ porabiš ob dnevu ${A.WD_LONG[peak.wd]}: povprečno ${m0(peak.avg)} na dan (${cmpAvg(peak.avg, wk.mean)})` : 'Ni porabe za ta filter.');
+    : wk.mean > 0 ? `Najdražji dan je ${A.WD_LONG[peak.wd]}: povprečno ${m0(peak.avg)} (${cmpAvg(peak.avg, wk.mean)})` : 'Ni porabe za ta filter.');
   const items = wk.list.map((x) => ({
     key: x.wd, label: A.WD_SHORT[x.wd], v: x.avg, sel: f.wd === x.wd, dim: f.wd !== null && f.wd !== x.wd,
     read: `${A.WD_LONG[x.wd]}: povprečno ${money(Math.round(x.avg))} na dan · ${nTx(x.count)} · skupaj ${money(x.total)}`,
@@ -628,7 +759,7 @@ function calendarCard(rows, range, f) {
     [0, 1, 2, 3, 4, 5].map((b) => h('i', { class: `hsw h${b}`, title: b === 0 ? '0 €' : b === 1 ? `do ${m0(th[0])}` : b === 5 ? `nad ${m0(th[3])}` : `${m0(th[b - 2])}–${m0(th[b - 1])}` })),
     h('span', { class: 'muted small' }, hm.max ? `do ${m0(hm.max)}` : ''),
   );
-  return card('Koledar porabe', range.length > 24 ? 'Zadnjih 24 mesecev. Temnejše = več porabe tisti dan.' : 'Temnejše = več porabe tisti dan.',
+  return card('Koledar porabe', range.length > 24 ? 'Zadnjih 24 mesecev. Močnejša barva: več porabe tisti dan.' : 'Močnejša barva: več porabe tisti dan.',
     ro, g, legend,
     dataTable(['Mesec', 'Poraba', 'Najdražji dan'], hm.grid.map((r) => {
       const top1 = r.days.filter(Boolean).reduce((a, d) => (d.v > (a?.v || 0) ? d : a), null);
